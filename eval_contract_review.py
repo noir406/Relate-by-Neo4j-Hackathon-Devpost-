@@ -12,10 +12,11 @@ from structmem.api import StructMemService
 from structmem.llm_client import OpenAICompatClient, load_dotenv
 
 
-def run(cases: list[dict[str, str]], llm: OpenAICompatClient | None) -> dict:
+def run(cases: list[dict[str, str]], llm: OpenAICompatClient | None, pack: str | None = None) -> dict:
     results = []
     with tempfile.TemporaryDirectory(prefix="contract_review_") as folder:
-        service = StructMemService(str(Path(folder) / "review.rl"), include_synthetic_demo=True, llm=llm, run_lean=False)
+        options = {"mechanism_pack": pack} if pack else {}
+        service = StructMemService(str(Path(folder) / "review.rl"), include_synthetic_demo=True, llm=llm, run_lean=False, **options)
         try:
             for case in cases:
                 for variant in ("separated", "paraphrase", "retained", "unclear"):
@@ -69,6 +70,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", type=Path, default=Path(__file__).with_name("data") / "contract_review_cases.json")
     parser.add_argument("--env-file", type=Path, help="Enable live extraction using this environment file")
+    parser.add_argument("--pack", help="Test this package instead of the original public demo seed")
     parser.add_argument("--limit", type=int, help="Evaluate only the first N groups")
     parser.add_argument("--out", type=Path, help="Save all observations as JSON")
     args = parser.parse_args()
@@ -81,7 +83,7 @@ def main() -> None:
         llm = OpenAICompatClient(cache_dir=".cache/contract_review", timeout_sec=18.0, disable_thinking=True)
         if not llm.enabled:
             parser.error("Live mode needs a configured model provider")
-    report = run(cases, llm)
+    report = run(cases, llm, args.pack)
     print(json.dumps({k: v for k, v in report.items() if k != "results"}, indent=2))
     for row in report["results"]:
         status = row["review"].get("status", "unavailable")

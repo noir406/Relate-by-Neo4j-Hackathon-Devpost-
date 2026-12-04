@@ -1,0 +1,829 @@
+{
+  "id": "project-decisions",
+  "version": "1.0.0",
+  "title": "Project, contract and partnership decisions",
+  "mechanisms": [
+    {
+      "id": "B37a",
+      "name": "Risk transfer",
+      "summary": "One party retains proceeds or margin while another bears an existing refund, delivery, or default loss.",
+      "required_evidence": [
+        "Which entity receives the payment or retains the margin?",
+        "Who owes a refund or bears the existing loss?",
+        "What direct recourse, escrow or guarantee applies to this payment?"
+      ],
+      "route_groups": [
+        [
+          "payment",
+          "upfront",
+          "margin",
+          "预付",
+          "收款",
+          "货款"
+        ],
+        [
+          "refund",
+          "liability",
+          "default",
+          "退款",
+          "兜底",
+          "违约"
+        ]
+      ],
+      "assessor": "payment_liability"
+    },
+    {
+      "id": "B46",
+      "name": "Moral hazard",
+      "summary": "A credible third-party backstop changes the protected party's behavior before loss and leads it to take more risk.",
+      "required_evidence": [
+        "What hit would the risk taker bear without the backstop?",
+        "What risk exposure increased after the backstop was announced?"
+      ],
+      "route_groups": [
+        [
+          "bailout",
+          "backstop",
+          "guarantee",
+          "担保",
+          "兜底",
+          "刚兑"
+        ],
+        [
+          "leverage",
+          "riskier",
+          "risk-taking",
+          "加杠杆",
+          "冒险",
+          "扩大敞口"
+        ]
+      ]
+    },
+    {
+      "id": "B17b",
+      "name": "Nominal counterparty",
+      "summary": "A named front entity appears responsible or in control while a different entity actually decides or operates.",
+      "required_evidence": [
+        "Who has signing power, controls funds or operates behind the named entity?",
+        "Does the named entity have staff, funds and authority to perform?"
+      ],
+      "route_groups": [
+        [
+          "nominal",
+          "shell",
+          "front entity",
+          "挂名",
+          "空壳",
+          "代签"
+        ],
+        [
+          "control",
+          "operates",
+          "signs",
+          "控制",
+          "实际运营",
+          "签署"
+        ]
+      ]
+    },
+    {
+      "id": "B38",
+      "name": "Funding rollover",
+      "summary": "New receipts must be raised repeatedly to meet existing obligations, with current operating cash insufficient to cover them.",
+      "required_evidence": [
+        "Which receipt batch is funding which earlier obligation?",
+        "Does servicing old obligations depend on new receipts in each cycle?"
+      ],
+      "route_groups": [
+        [
+          "new deposits",
+          "new orders",
+          "new advances",
+          "new buyers",
+          "新款",
+          "新增订单",
+          "新单",
+          "新预收款",
+          "借新还旧"
+        ],
+        [
+          "old refunds",
+          "older orders",
+          "existing debt",
+          "earlier debt",
+          "旧单",
+          "旧债",
+          "此前的退款",
+          "此前退款",
+          "历史欠款"
+        ]
+      ]
+    },
+    {
+      "id": "B72",
+      "name": "Authorization revocation",
+      "summary": "A copy or asset remains technically intact after the upstream authorization that gave it practical standing is revoked.",
+      "required_evidence": [
+        "Who controls the upstream authorization?",
+        "Does the asset fail because its authorization was withdrawn while it remains technically intact?"
+      ],
+      "route_groups": [
+        [
+          "license",
+          "credential",
+          "authorization",
+          "certificate",
+          "权限",
+          "许可证",
+          "证书",
+          "授权"
+        ],
+        [
+          "revoked",
+          "withdrawn",
+          "invalid",
+          "撤回",
+          "吊销",
+          "失效"
+        ]
+      ]
+    },
+    {
+      "id": "B62",
+      "name": "Sunk-cost escalation",
+      "summary": "Past irreversible investment motivates continuing a project whose future alternatives now justify stopping.",
+      "required_evidence": [
+        "Which spending is irreversible?",
+        "Would the proposal still be accepted today based on future costs and benefits alone?"
+      ],
+      "route_groups": [
+        [
+          "already spent",
+          "sunk",
+          "cannot recover",
+          "不可收回",
+          "已经花",
+          "沉没成本"
+        ],
+        [
+          "continue",
+          "another round",
+          "further investment",
+          "继续",
+          "再投",
+          "追加"
+        ]
+      ]
+    },
+    {
+      "id": "B63",
+      "name": "Price anchoring",
+      "summary": "A salient opening quote or reference price changes what looks reasonable without a corresponding change in independent value.",
+      "required_evidence": [
+        "Where did the reference price come from?",
+        "How does the quote compare with independent like-for-like offers?"
+      ],
+      "route_groups": [
+        [
+          "opening quote",
+          "reference price",
+          "first quote",
+          "标杆价",
+          "首次报价",
+          "先报",
+          "锚点"
+        ],
+        [
+          "seemed cheap",
+          "looks cheap",
+          "looked affordable",
+          "划算",
+          "显得便宜",
+          "报价合理"
+        ]
+      ]
+    },
+    {
+      "id": "B60",
+      "name": "Diffused ownership",
+      "summary": "Several parties assume someone else owns an action, while no named person or team is accountable for completing it.",
+      "required_evidence": [
+        "Who has final responsibility and authority to act?",
+        "Where does the handoff show that somebody accepted the obligation?"
+      ],
+      "route_groups": [
+        [
+          "everyone assumed",
+          "no owner",
+          "nobody owns",
+          "nobody assigned",
+          "没有负责人",
+          "各方都以为",
+          "无人负责"
+        ],
+        [
+          "handoff",
+          "escalation",
+          "acceptance",
+          "交接",
+          "升级",
+          "验收"
+        ]
+      ]
+    },
+    {
+      "id": "B47",
+      "name": "Perverse incentives",
+      "summary": "An incentive pays people for counted problems and induces them to inflate or sustain the problems they are meant to resolve.",
+      "required_evidence": [
+        "What counted measure generates compensation or budget?",
+        "What changed in problem creation, reporting or resolution after the incentive?"
+      ],
+      "route_groups": [
+        [
+          "bonus per",
+          "paid per",
+          "budget per",
+          "按件奖励",
+          "按量拨款",
+          "按单给钱"
+        ],
+        [
+          "inflated",
+          "created more",
+          "fabricat",
+          "拆单",
+          "虚报",
+          "制造问题"
+        ]
+      ]
+    },
+    {
+      "id": "B58",
+      "name": "Alert fatigue",
+      "summary": "Repeated low-value or false alerts lead people to disregard subsequent real alerts.",
+      "required_evidence": [
+        "Were alerts repeatedly actionable, false or duplicates?",
+        "Did acknowledgement or response change before the real missed event?"
+      ],
+      "route_groups": [
+        [
+          "false alarms",
+          "false alerts",
+          "duplicate alerts",
+          "误报",
+          "重复告警"
+        ],
+        [
+          "ignored",
+          "muted",
+          "alarm fatigue",
+          "忽略",
+          "关掉通知",
+          "麻木"
+        ]
+      ]
+    },
+    {
+      "id": "B75",
+      "name": "False positives dominate",
+      "summary": "A screening system with a low base rate may produce more false positives than true positives.",
+      "required_evidence": [
+        "What is the base rate and what are the true- and false-positive rates?",
+        "How many flagged cases are expected to be real?"
+      ],
+      "route_groups": [
+        [
+          "screening",
+          "base rate",
+          "flagged",
+          "风控筛查",
+          "筛查",
+          "基础概率"
+        ],
+        [
+          "false positive",
+          "false alarm",
+          "fpr",
+          "假阳性",
+          "误报率"
+        ]
+      ]
+    },
+    {
+      "id": "B76",
+      "name": "Aggregation reversal",
+      "summary": "The direction of a rate comparison is consistent across strata but reverses when cohorts are pooled with different weights.",
+      "required_evidence": [
+        "Which control strata matter to this comparison?",
+        "Are success counts and denominators available for each arm and stratum?"
+      ],
+      "route_groups": [
+        [
+          "cohort",
+          "stratified",
+          "each segment",
+          "分层",
+          "各组",
+          "分组"
+        ],
+        [
+          "pooled",
+          "overall",
+          "aggregated",
+          "总转化率",
+          "汇总",
+          "总体"
+        ]
+      ]
+    },
+    {
+      "id": "B78",
+      "name": "Absorbing failure",
+      "summary": "Positive expected multiplicative value can coexist with time-path decay or a reachable irrecoverable zero.",
+      "required_evidence": [
+        "What outcome ends the project with no funding, replacement or restart path?",
+        "How much independent liquidity remains under adverse paths?"
+      ],
+      "route_groups": [
+        [
+          "ruin",
+          "irreversible shutdown",
+          "cannot reopen",
+          "terminal failure",
+          "永久停工",
+          "不可恢复",
+          "清零",
+          "永远停摆"
+        ],
+        [
+          "expected",
+          "mean return",
+          "cash reserve",
+          "期望",
+          "平均收益",
+          "现金储备",
+          "资金链"
+        ]
+      ]
+    }
+  ],
+  "confusable_pairs": [
+    {
+      "source_id": "B37a",
+      "target_id": "B46",
+      "shared_surface": "Losses appear to fall on another party.",
+      "source_required_evidence": "Payment and responsibility are allocated to distinct entities.",
+      "target_required_evidence": "A credible backstop changes risk-taking behaviour.",
+      "separator_question": "Did responsibility move, or did a backstop induce a new increase in risk taking?"
+    },
+    {
+      "source_id": "B46",
+      "target_id": "B37a",
+      "shared_surface": "Losses appear to fall on another party.",
+      "source_required_evidence": "A credible backstop changes risk-taking behaviour.",
+      "target_required_evidence": "Payment and responsibility are allocated to distinct entities.",
+      "separator_question": "Did responsibility move, or did a backstop induce a new increase in risk taking?"
+    },
+    {
+      "source_id": "B37a",
+      "target_id": "B17b",
+      "shared_surface": "The nominal name and operational reality differ.",
+      "source_required_evidence": "Proceeds accrue to a different party than the party owing a refund.",
+      "target_required_evidence": "Actual control sits behind a nominal counterparty.",
+      "separator_question": "Does the evidence concern payment and liability, or who actually controls the operation?"
+    },
+    {
+      "source_id": "B17b",
+      "target_id": "B37a",
+      "shared_surface": "The nominal name and operational reality differ.",
+      "source_required_evidence": "Actual control sits behind a nominal counterparty.",
+      "target_required_evidence": "Proceeds accrue to a different party than the party owing a refund.",
+      "separator_question": "Does the evidence concern payment and liability, or who actually controls the operation?"
+    },
+    {
+      "source_id": "B38",
+      "target_id": "B78",
+      "shared_surface": "The project appears financially fragile.",
+      "source_required_evidence": "New receipts must settle older commitments repeatedly.",
+      "target_required_evidence": "A reachable outcome ends the operating path irreversibly.",
+      "separator_question": "Is this a timing dependency, or can missing a cycle end the project with no way back?"
+    },
+    {
+      "source_id": "B78",
+      "target_id": "B38",
+      "shared_surface": "The project appears financially fragile.",
+      "source_required_evidence": "A reachable outcome ends the operating path irreversibly.",
+      "target_required_evidence": "New receipts must settle older commitments repeatedly.",
+      "separator_question": "Is this a timing dependency, or can missing a cycle end the project with no way back?"
+    },
+    {
+      "source_id": "B62",
+      "target_id": "B63",
+      "shared_surface": "An earlier decision distorts a later budget judgment.",
+      "source_required_evidence": "An irreversible historical expense motivates continued spend.",
+      "target_required_evidence": "A reference quote changes the perceived reasonableness of another price.",
+      "separator_question": "Is the decision based on money already spent, or on a benchmark that shifted the perceived price?"
+    },
+    {
+      "source_id": "B63",
+      "target_id": "B62",
+      "shared_surface": "An earlier decision distorts a later budget judgment.",
+      "source_required_evidence": "A reference quote changes the perceived reasonableness of another price.",
+      "target_required_evidence": "An irreversible historical expense motivates continued spend.",
+      "separator_question": "Is the decision based on money already spent, or on a benchmark that shifted the perceived price?"
+    },
+    {
+      "source_id": "B46",
+      "target_id": "B47",
+      "shared_surface": "An incentive changes behaviour.",
+      "source_required_evidence": "Protection from losses changes the decision maker's risk appetite.",
+      "target_required_evidence": "Payment for reported problems causes their count or creation to increase.",
+      "separator_question": "What rewards the behaviour: receiving a bounty or avoiding a downside?"
+    },
+    {
+      "source_id": "B47",
+      "target_id": "B46",
+      "shared_surface": "An incentive changes behaviour.",
+      "source_required_evidence": "Payment for reported problems causes their count or creation to increase.",
+      "target_required_evidence": "Protection from losses changes the decision maker's risk appetite.",
+      "separator_question": "What rewards the behaviour: receiving a bounty or avoiding a downside?"
+    },
+    {
+      "source_id": "B60",
+      "target_id": "B72",
+      "shared_surface": "A process stops after a handoff.",
+      "source_required_evidence": "The organization lacks a named owner for recovery.",
+      "target_required_evidence": "The authorizing party withdrew an approval the asset needs.",
+      "separator_question": "Could a named owner resolve this now, or must the upstream authority restore permission?"
+    },
+    {
+      "source_id": "B72",
+      "target_id": "B60",
+      "shared_surface": "A process stops after a handoff.",
+      "source_required_evidence": "The authorizing party withdrew an approval the asset needs.",
+      "target_required_evidence": "The organization lacks a named owner for recovery.",
+      "separator_question": "Could a named owner resolve this now, or must the upstream authority restore permission?"
+    },
+    {
+      "source_id": "B75",
+      "target_id": "B76",
+      "shared_surface": "A headline metric masks risk.",
+      "source_required_evidence": "False positive count exceeds true positives given the incidence and threshold.",
+      "target_required_evidence": "Within-stratum rates point one way while pooled rates reverse.",
+      "separator_question": "Do we need confusion counts at a threshold, or comparable rates by stratum?"
+    },
+    {
+      "source_id": "B76",
+      "target_id": "B75",
+      "shared_surface": "A headline metric masks risk.",
+      "source_required_evidence": "Within-stratum rates point one way while pooled rates reverse.",
+      "target_required_evidence": "False positive count exceeds true positives given the incidence and threshold.",
+      "separator_question": "Do we need confusion counts at a threshold, or comparable rates by stratum?"
+    },
+    {
+      "source_id": "B75",
+      "target_id": "B58",
+      "shared_surface": "Reviews receive lots of low-quality flags.",
+      "source_required_evidence": "Known incidence and screening counts show false positives dominate.",
+      "target_required_evidence": "People respond less often or less promptly after repeated false alerts.",
+      "separator_question": "Do we have evidence of fatigue in review behaviour, or only evidence of inaccurate flags?"
+    },
+    {
+      "source_id": "B58",
+      "target_id": "B75",
+      "shared_surface": "Reviews receive lots of low-quality flags.",
+      "source_required_evidence": "People respond less often or less promptly after repeated false alerts.",
+      "target_required_evidence": "Known incidence and screening counts show false positives dominate.",
+      "separator_question": "Do we have evidence of fatigue in review behaviour, or only evidence of inaccurate flags?"
+    }
+  ],
+  "evolves_to": [
+    {
+      "from_id": "B37a",
+      "to_id": "B17b",
+      "condition_id": "nominal_counterparty_controls_nothing",
+      "trigger": "The named refund obligor has no operational authority and a separate entity controls execution or funds.",
+      "evidence_note": "Check signing powers, ownership of the payout account and who directs performance."
+    },
+    {
+      "from_id": "B37a",
+      "to_id": "B38",
+      "condition_id": "current_receipts_pay_old_obligations",
+      "trigger": "Current customer receipts are used to settle earlier outstanding obligations and repayment requires continued new receipts.",
+      "evidence_note": "Trace incoming receipt batches to the vintage of the obligations paid."
+    },
+    {
+      "from_id": "B46",
+      "to_id": "B38",
+      "condition_id": "backstop_enables_rollover",
+      "trigger": "After a backstop enables higher exposure, new receipts become necessary to pay earlier commitments.",
+      "evidence_note": "Compare funding sources and obligation vintages before and after the backstop."
+    },
+    {
+      "from_id": "B17b",
+      "to_id": "B37a",
+      "condition_id": "operator_retains_proceeds",
+      "trigger": "The controlling operator receives the proceeds while refund liability is expressly left with the nominal party.",
+      "evidence_note": "Read the payout instructions and enforceable refund clause together."
+    },
+    {
+      "from_id": "B38",
+      "to_id": "B78",
+      "condition_id": "rollover_shortfall_forces_exit",
+      "trigger": "A missed funding cycle triggers an irreversible shutdown and no independent funding or replacement capacity is available.",
+      "evidence_note": "Find the minimum liquidity threshold, deadline and restart capability."
+    },
+    {
+      "from_id": "B78",
+      "to_id": "B46",
+      "condition_id": "backstop_changes_risk_behavior",
+      "trigger": "After a credible external backstop removes a shut-down consequence for the decision maker, that party increases its exposure.",
+      "evidence_note": "Compare authorized exposure before and after the backstop announcement."
+    },
+    {
+      "from_id": "B62",
+      "to_id": "B38",
+      "condition_id": "sunk_cost_continuation_uses_new_advances",
+      "trigger": "Continued funding motivated by past spend starts using new customer advances to pay pre-existing commitments.",
+      "evidence_note": "Check approval notes for the reason to continue and trace how the next advances are spent."
+    },
+    {
+      "from_id": "B63",
+      "to_id": "B62",
+      "condition_id": "initial_quote_causes_commitment_then_escalation",
+      "trigger": "A price anchored decision creates irreversible spending, and reviewers later justify another round by pointing to that past spend.",
+      "evidence_note": "Compare the decision memo for initial entry and the memo for the next budget."
+    },
+    {
+      "from_id": "B72",
+      "to_id": "B60",
+      "condition_id": "revocation_response_has_no_owner",
+      "trigger": "The upstream authority withdraws authorization, and the replacement process has no named team accountable for action.",
+      "evidence_note": "Check the authorization notice and responsibility matrix or handoff."
+    },
+    {
+      "from_id": "B60",
+      "to_id": "B47",
+      "condition_id": "ownerless_queue_rewards_closure_counts",
+      "trigger": "The ownerless queue adopts a per-ticket incentive, and reward recipients start splitting or inventing tickets.",
+      "evidence_note": "Inspect the incentive rule and team-level handling of duplicated tickets."
+    },
+    {
+      "from_id": "B47",
+      "to_id": "B58",
+      "condition_id": "gamed_counts_flood_review_queue",
+      "trigger": "Incentive-inflated signals repeatedly trigger reviews and acknowledgement of later genuine alerts declines.",
+      "evidence_note": "Compare repeated signal counts, review outcomes and response times."
+    },
+    {
+      "from_id": "B75",
+      "to_id": "B58",
+      "condition_id": "false_flags_degrade_attention",
+      "trigger": "Repeated false alerts are documented and reviewers subsequently ignore or silence the stream.",
+      "evidence_note": "Compare adjudicated alerts with acknowledgements and incidents missed later."
+    },
+    {
+      "from_id": "B76",
+      "to_id": "B75",
+      "condition_id": "pooled_threshold_low_base_rate",
+      "trigger": "A pooled evaluation is used to apply one threshold to strata with very different base rates and a target stratum develops more false flags than true ones.",
+      "evidence_note": "Check the deployment threshold and confusion counts separately for each stratum."
+    },
+    {
+      "from_id": "B58",
+      "to_id": "B60",
+      "condition_id": "disabled_alert_has_no_followup_owner",
+      "trigger": "After repeated false alerts, the alert stream is muted with no named owner for genuine incidents.",
+      "evidence_note": "Look up the muting decision and incident handoff."
+    }
+  ],
+  "axioms": [
+    {
+      "id": "B75",
+      "mechanism_id": "B75",
+      "rule_version": "b75-v1.0",
+      "name": "False positives dominate",
+      "verifier_kind": "quantitative_screening",
+      "implemented": true,
+      "lean_def": "AbstractMap.B75_FalsePositivesDominate",
+      "summary": "Compare exact false-positive and true-positive counts.",
+      "slots_schema": [
+        "total",
+        "actual_pos",
+        "sensitivity",
+        "fpr"
+      ]
+    },
+    {
+      "id": "B76",
+      "mechanism_id": "B76",
+      "rule_version": "b76-v1.0",
+      "name": "Aggregation reversal",
+      "verifier_kind": "quantitative_simpson",
+      "implemented": true,
+      "lean_def": "AbstractMap.B76_SimpsonReversal",
+      "summary": "Check consistent strict direction within two or more strata and reversal in the pooled rates.",
+      "slots_schema": [
+        "strata"
+      ]
+    },
+    {
+      "id": "B78",
+      "mechanism_id": "B78",
+      "rule_version": "b78-v1.0",
+      "name": "Discrete multiplicative path risk",
+      "verifier_kind": "quantitative_gamble",
+      "implemented": true,
+      "lean_def": "AbstractMap.B78_DiscreteErgodicityBreaking",
+      "summary": "Compare ensemble growth and path decay or an absorbing zero in a finite distribution.",
+      "slots_schema": [
+        "outcomes"
+      ]
+    }
+  ],
+  "synthetic_demo_memories": [
+    {
+      "id": "PD-LEASE",
+      "mechanism_id": "B37a",
+      "domain_tag": "real_estate",
+      "title": "Rental group kept the deposits",
+      "raw_text": "A rental parent swept customer deposits into its own cash pool. Its operating subsidiary alone owed refunds. Once that subsidiary failed, tenants could not recover the remaining rent. We required a parent refund guarantee on later deals.",
+      "source": "synthetic://project-decisions/pd-lease",
+      "fact": "The parent received deposits while the operating subsidiary owed refunds.",
+      "trigger_condition": "Different entities received the money and owed the refund.",
+      "outcome_or_verdict": "The operating subsidiary failed before refunding the remaining rent.",
+      "changed_clause": "Require direct recourse to the entity paid or a separately documented refund guarantee.",
+      "synthetic": true,
+      "evidence_basis": "The parent received deposits while the operating subsidiary owed refunds."
+    },
+    {
+      "id": "PD-TICKETS",
+      "mechanism_id": "B38",
+      "domain_tag": "events",
+      "title": "Ticket releases funded previous cancellations",
+      "raw_text": "An event organizer used new season-pass cash to refund people from last year's cancelled shows. Each release had to cover earlier deficits. The finance team stopped treating all deposits as available working capital.",
+      "source": "synthetic://project-decisions/pd-tickets",
+      "fact": "New season-pass advances paid refunds on older shows.",
+      "trigger_condition": "Later receipts are needed in each cycle to pay earlier obligations.",
+      "outcome_or_verdict": "The next presale fell short and refund requests accumulated.",
+      "changed_clause": "Reconcile receipts to the obligations they fund by event vintage.",
+      "synthetic": true,
+      "evidence_basis": "New season-pass advances paid refunds on older shows."
+    },
+    {
+      "id": "PD-STUDIO",
+      "mechanism_id": "B78",
+      "domain_tag": "media",
+      "title": "One financing miss ended production",
+      "raw_text": "A studio's release forecast had positive expected revenue. Missing one bridging payment permanently ended production because the booking rights expired and production assets could no longer be rehired. We set a separately funded deadline buffer.",
+      "source": "synthetic://project-decisions/pd-studio",
+      "fact": "Missing one payment ended the production path irreversibly.",
+      "trigger_condition": "There was no independently funded continuation or restart if a required payment was missed.",
+      "outcome_or_verdict": "The production closed even though the forecasting assumptions for a release were positive.",
+      "changed_clause": "Require separately available liquidity through the earliest irreversible deadline.",
+      "synthetic": true,
+      "evidence_basis": "Missing one payment ended the production path irreversibly."
+    },
+    {
+      "id": "PD-ALERTS",
+      "mechanism_id": "B58",
+      "domain_tag": "software_ops",
+      "title": "Repeated alerts led to silencing the only review queue",
+      "raw_text": "A support team received repeated test alerts with no intervention needed. They muted the queue and missed a real export failure the next week. We separated recurring test markers from actionable alerts.",
+      "source": "synthetic://project-decisions/pd-alerts",
+      "fact": "Low-value alerts were repeated and reviewers then muted the alert stream.",
+      "trigger_condition": "Repeated alerts precede a measurable drop in reviewer response.",
+      "outcome_or_verdict": "One genuine failure was overlooked after the mute.",
+      "changed_clause": "Separate recurring low-value alerts and track acknowledgement of the actionable stream.",
+      "synthetic": true,
+      "evidence_basis": "Low-value alerts were repeated and reviewers then muted the alert stream."
+    },
+    {
+      "id": "PD-INCENTIVE",
+      "mechanism_id": "B47",
+      "domain_tag": "field_service",
+      "title": "Paying per repair ticket increased duplicate tickets",
+      "raw_text": "A field service pilot rewarded each completed issue. New tickets and payouts rose because teams split one underlying issue across several requests. We changed the incentive to verified restored devices.",
+      "source": "synthetic://project-decisions/pd-incentive",
+      "fact": "Teams split the same issue because each closed ticket earned a reward.",
+      "trigger_condition": "Compensation for each counted problem encourages increasing that count.",
+      "outcome_or_verdict": "Payouts and ticket counts rose without a corresponding increase in solved issues.",
+      "changed_clause": "Reward verified restoration per device and track duplicate requests.",
+      "synthetic": true,
+      "evidence_basis": "Teams split the same issue because each closed ticket earned a reward."
+    },
+    {
+      "id": "PD-EXPERIMENT",
+      "mechanism_id": "B76",
+      "domain_tag": "growth",
+      "title": "Pooled pilot results reversed the groups",
+      "raw_text": "A pilot increased conversion within new and returning cohorts, but more low-conversion new users entered the pilot, so the pooled headline fell. Finance compared results within cohorts before the rollout decision.",
+      "source": "synthetic://project-decisions/pd-experiment",
+      "fact": "The pilot had higher conversion in each cohort and lower pooled conversion.",
+      "trigger_condition": "Unequal group mix reverses the direction across pooled outcomes.",
+      "outcome_or_verdict": "The pooled comparison suggested pausing a pilot that improved each cohort.",
+      "changed_clause": "Audit denominators and calculate within-cohort and pooled conversion before deciding.",
+      "synthetic": true,
+      "evidence_basis": "The pilot had higher conversion in each cohort and lower pooled conversion."
+    },
+    {
+      "id": "PD-GUARANTEE",
+      "mechanism_id": "B46",
+      "domain_tag": "distribution",
+      "title": "Credit guarantee changed reseller limits",
+      "raw_text": "A distributor announced that it would absorb reseller defaults. The reseller then doubled credit limits for high-risk customers without changing the sales pipeline. The distributor shortened guarantees and reviewed reseller exposure first.",
+      "source": "synthetic://project-decisions/pd-guarantee",
+      "fact": "The reseller doubled limits after a guarantee covered defaults.",
+      "trigger_condition": "A backstop protects the risk taker and precedes higher exposure.",
+      "outcome_or_verdict": "Default exposure rose after the guarantee.",
+      "changed_clause": "Compare credit limits before and after announcing protection.",
+      "synthetic": true,
+      "evidence_basis": "The reseller doubled limits after a guarantee covered defaults."
+    },
+    {
+      "id": "PD-AUTHORITY",
+      "mechanism_id": "B72",
+      "domain_tag": "enterprise_software",
+      "title": "Downloaded template remained intact but the signing root was withdrawn",
+      "raw_text": "Subsidiaries could still download identical workflow templates. After the parent removed its signing key, new approvals from those templates failed validation. The team secured an independent valid signer before migration.",
+      "source": "synthetic://project-decisions/pd-authority",
+      "fact": "The original signer was revoked while workflow templates could still be downloaded.",
+      "trigger_condition": "Authorization remains with an upstream signer that can withdraw it.",
+      "outcome_or_verdict": "The unchanged template ceased issuing usable approvals.",
+      "changed_clause": "Test who controls each signing root and exercise the replacement process before migration.",
+      "synthetic": true,
+      "evidence_basis": "The original signer was revoked while workflow templates could still be downloaded."
+    },
+    {
+      "id": "PD-UPGRADE",
+      "mechanism_id": "B62",
+      "domain_tag": "infrastructure",
+      "title": "Past spend kept a failing upgrade funded",
+      "raw_text": "An infrastructure committee had already spent half the upgrade budget. A new forecast showed migration would cost more than continuing to support the old system. The committee still extended the upgrade because abandoning prior work felt wasteful.",
+      "source": "synthetic://project-decisions/pd-upgrade",
+      "fact": "Past spend motivated an extension despite a worse forward forecast.",
+      "trigger_condition": "Past cost is irreversible and is the reason cited to continue.",
+      "outcome_or_verdict": "A second budget round postponed switching to a cheaper alternative.",
+      "changed_clause": "Compare future options as of today using only recoverable proceeds and remaining costs.",
+      "synthetic": true,
+      "evidence_basis": "Past spend motivated an extension despite a worse forward forecast."
+    },
+    {
+      "id": "PD-QUOTE",
+      "mechanism_id": "B63",
+      "domain_tag": "equipment",
+      "title": "Opening equipment quote distorted the comparison",
+      "raw_text": "The seller first showed a deliberately high list price. A second quote with the same specifications looked inexpensive against that number. Independent offers were lower than both; the team reset the comparison to identical scopes.",
+      "source": "synthetic://project-decisions/pd-quote",
+      "fact": "A high initial reference price made the second offer appear cheap.",
+      "trigger_condition": "The first price anchors judgment without comparable market evidence.",
+      "outcome_or_verdict": "The team delayed approval until independent comparable quotes were in hand.",
+      "changed_clause": "Compare independent like-for-like quotes prior to reading claimed percentage discounts.",
+      "synthetic": true,
+      "evidence_basis": "A high initial reference price made the second offer appear cheap."
+    },
+    {
+      "id": "PD-FRONT",
+      "mechanism_id": "B17b",
+      "domain_tag": "events",
+      "title": "Promoter name concealed the controller",
+      "raw_text": "A named festival promoter had no authority to approve refunds or move funds. The payment account and booking decisions were controlled by a separate operator. The event buyer required the operator to sign the next amendment.",
+      "source": "synthetic://project-decisions/pd-front",
+      "fact": "The named promoter had its operational and financial decisions controlled elsewhere.",
+      "trigger_condition": "A different entity controls execution despite a visible nominal entity.",
+      "outcome_or_verdict": "The promoter could not honor the amendment without the operator.",
+      "changed_clause": "Identify who controls funds, signing power and execution before accepting the contracting name at face value.",
+      "synthetic": true,
+      "evidence_basis": "The named promoter had its operational and financial decisions controlled elsewhere."
+    },
+    {
+      "id": "PD-HANDOFF",
+      "mechanism_id": "B60",
+      "domain_tag": "construction",
+      "title": "Each team expected another to accept the handoff",
+      "raw_text": "Two contractors and the project office had copies of a failed acceptance report. Each expected the other to schedule the recheck. Nobody had accepted the handoff, and the equipment opening slipped.",
+      "source": "synthetic://project-decisions/pd-handoff",
+      "fact": "Three teams were notified but no named owner accepted the recheck.",
+      "trigger_condition": "A shared handoff distributes knowledge without assigning responsibility.",
+      "outcome_or_verdict": "The recheck was not scheduled on time.",
+      "changed_clause": "Name one owner with authority and require acceptance and deadline at each handoff.",
+      "synthetic": true,
+      "evidence_basis": "Three teams were notified but no named owner accepted the recheck."
+    },
+    {
+      "id": "PD-SCREEN",
+      "mechanism_id": "B75",
+      "domain_tag": "marketplace_risk",
+      "title": "A high-sensitivity onboarding screen swamped reviewers",
+      "raw_text": "A marketplace used a screen with 100% sensitivity and 1% false-positive rate on 10,000 vendors. Only 10 were actually high risk. Reviewers got about 100 false flags for 10 true ones, so the team planned triage capacity from expected counts.",
+      "source": "synthetic://project-decisions/pd-screen",
+      "fact": "A rare high-risk class produced fewer true flags than false flags despite high sensitivity.",
+      "trigger_condition": "Base rate 0.1%, sensitivity 100%, false-positive rate 1%.",
+      "outcome_or_verdict": "The initial review queue assumption underestimated false-alert volume.",
+      "changed_clause": "Record the base rate and expected true and false flags before choosing a threshold.",
+      "synthetic": true,
+      "evidence_basis": "A rare high-risk class produced fewer true flags than false flags despite high sensitivity."
+    }
+  ]
+}

@@ -1,17 +1,18 @@
 # StructMem on Neo4j Relate
 
-**Single-File Structural Agent Memory for Proposal & Contract Decision Reviews**  
+**Structural memory for project, contract and partnership decisions**
+
 *Built for the [Relate by Neo4j Hackathon 2026](https://relate.devpost.com/) (Submission Deadline: Dec 11, 2026 18:00 PST / Dec 12, 2026 10:00 Beijing Time)*
 
 ---
 
 ## Who This Is For & What It Does
 
-Our first target user is someone who repeatedly reviews different project proposals and contracts.
+StructMem is for teams that review projects, contracts, and partnerships across industries. It links the team's own postmortems to reusable mechanisms, so a past failure can help a reviewer ask a more specific question before committing to a new decision.
 
-In Session 1, a past postmortem records **who collected money first, who actually bore the loss, and what clause was changed afterward** — preserving the original verbatim wording and provenance inside the user's own local **Neo4j Relate (`.rl`)** file.
+The engine loads a versioned **mechanism package** into an embedded **Neo4j Relate (`.rl`)** file. The first package, [Project Decisions](data/project_decisions.json), includes 13 mechanisms across accountability and authorization, incentives and financing, and metrics and alerts. Every mechanism has a labeled synthetic postmortem for the demo.
 
-In Session 2, when reviewing a new proposal with different wording in a completely different industry, the agent retrieves that original quote through the Relate graph, compares confusable sibling mechanisms to prevent false analogies, points out **which concrete evidence is missing in the new contract**, and lets the user decide whether to reuse the past lesson.
+For example, a machinery proposal can recall a rental postmortem about proceeds and refund liabilities landing in different entities. If the reviewer confirms that deposits now fund older refunds, the graph brings in a ticketing postmortem about rollover financing. Evidence of an irreversible funding deadline brings in a studio shutdown postmortem. Documenting independent continuation funding removes that second hop. Prepayment review is one scenario in the package. A metrics review can independently load the Simpson's reversal rule and check pooled rates against strata.
 
 ---
 
@@ -23,11 +24,13 @@ flowchart TD
     B --> C{"Admission Control\nComplete fields · Grounded mechanism · Same-scenario dedup"}
     C -->|Missing info or existing ID| D["Return needs_info or existing memory_id"]
     C -->|Passed| G[("User's local Neo4j Relate .rl\nMechanisms · Private Memories · Verification Cache")]
-    Q["New Proposal · POST /search"] --> R["Check who receives payment and bears refund liability\nUse verbatim evidence or ask for the missing role"]
+    Q["New Proposal · POST /search"] --> R["Route to a mechanism in the selected package\nUse quoted evidence or surface a missing fact"]
     R --> L["Cypher 25 query in current user's .rl\nRecall quotes · Compare CONFUSABLE_WITH · Check EVOLVES_TO triggers"]
     G --> L
     L --> P["Return verbatim quotes, boundary checks & missing-evidence questions"]
-    L -->|Numerical rule B75| V["Exact tp vs fp check (Lean audit is opt-in)\nVersioned cache · Preserves current input_source"]
+    L -->|Reviewer confirms a condition with a quote| N["Follow up to two directed hops\nRetrieve past cases anchored at each destination"]
+    N --> P
+    L -->|Applicable quantitative rule| V["Exact numerical check\nB75 Lean audit is opt-in"]
     V --> P
     P --> F["Fast models: cite high-confidence past lessons directly"]
     P --> S["Strong models: receive quotes & boundaries, choose whether to cite"]
@@ -37,16 +40,17 @@ flowchart TD
 
 ## Relate Graph Model (Cypher 25, Single `.rl` File per User)
 
-- **Storage isolation**: Single-user local service. Each user has an isolated `.rl` file seeded from `structmem/seed.py`. Public repo contains only curated mechanism definitions and clearly labeled synthetic demo records; real users' raw postmortems stay strictly in their local `.rl` file.
+- **Storage isolation**: Single-user local service. Each `.rl` file records the selected mechanism package ID and version. Use a separate file when selecting a different package. The published packages contain curated mechanism definitions and labeled synthetic records. Private postmortems live in the user's local file.
 - **Three distinct graph relationships**:
   1. `(:PersonalMemory)-[:ANCHORED_TO {evidence_basis}]->(:Mechanism)`: Links verbatim postmortems (`raw_text`, `source`, `fact`, `trigger_condition`, `outcome_or_verdict`, `changed_clause`) to structural mechanisms. Out-of-graph user paths can be stored cleanly as `(:PendingCandidate)` without forcing a match.
   2. `(:Mechanism)-[:CONFUSABLE_WITH {shared_surface, source_required_evidence, target_required_evidence, separator_question}]->(:Mechanism)`: Forward and reverse queries explicitly compare the required evidence of both mechanisms.
-  3. `(:Mechanism)-[:EVOLVES_TO {prob, trigger, evidence_note}]->(:Mechanism)`: Directed questions about possible next steps. Matching wording helps a reviewer find the relevant condition to check.
-- **Numerical Verification (`B75` implemented first)**:
+  3. `(:Mechanism)-[:EVOLVES_TO {condition_id, trigger, evidence_note}]->(:Mechanism)`: Directed conditions. A quoted observation confirmed by the reviewer permits the next hop. The package contains hypotheses about when mechanisms connect, with no frequency estimates on those edges.
+- **Numerical verification**:
   - `B75` (`AbstractMap.B75_FalsePositivesDominate`): exact rational comparison of true-positive count (`tp`) vs false-positive count (`fp`). Missing parameters return `CONDITIONAL` with exact `missing_slots`.
   - Versioned cache (`VerificationCache` node in Relate) reuses computation **only** when `(rule_id, rule_version, normalized_inputs)` match, while always preserving the current request's `input_source`.
   - **Lean 4 audit**: Use `python server.py --lean` to request Lean for numeric checks. The audit uses a separate witness cache. Only a successful local compile yields `lean_verified: true` and a witness.
-  - `B76` (Simpson's Reversal) and `B78` (Discrete Ergodicity Breaking, where probability sum = 1 is an input check) are declared with accurate metadata in the public seed for Milestone 2 expansion.
+  - `B76` calculates exact within-stratum and pooled rates. Use `strata` with `a_success`, `a_total`, `b_success` and `b_total` per stratum.
+  - `B78` takes `outcomes` with `prob` and `mult` per outcome. It compares the exact population mean and representative multiplicative path, checks the probability sum, and reports when the exact cycle exceeds the computation budget.
 
 ---
 
@@ -60,23 +64,42 @@ pip install -r requirements.txt
 # 1. Run Milestone 1 acceptance tests (persistence, idempotent dedup, user isolation, directional edges, B75 + Lean)
 python -m unittest discover -s tests -v
 
-# 2. Replay the 3 end-to-end scenarios against real Relate .rl files
+# 2. Replay package traversal and the earlier end-to-end scenarios
+python demo_project_pack.py
 python demo_replay.py
 
 # 3. Start the local server (/add, /search, /verify, /graph/stats) & web UI
 python server.py --port 8765 --demo-seed
 # Open http://127.0.0.1:8765
+# Choose a JSON package explicitly for a custom store
+python server.py --pack project-decisions --db my_project.rl
 
 # 4. Compare payment/refund decisions on six synthetic scenario groups
-python eval_contract_review.py
+python eval_contract_review.py --pack project-decisions
 # Optional model-backed extraction against the same fixtures
-python eval_contract_review.py --env-file .env
+python eval_contract_review.py --pack project-decisions --env-file .env
 ```
 
 ### Optional BYOK LLM Configuration
-Copy `.env.example` to `.env` and set any OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). Only the minimal text needed for the routing step is sent to the LLM. Without an API key, offline mode still runs against the real Neo4j Relate `.rl` database with a fixed deterministic router for reproducible replay.
+Copy `.env.example` to `.env` and set an OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). The provider receives the active proposal or postmortem text when it is used for extraction or routing. Offline mode uses package-defined routing groups with the same Relate store. It supports reproducible examples and may abstain when a free-form paraphrase lacks those cues.
 
-The payment/refund workflow shows quoted party roles from the current proposal. It recalls a risk-transfer case when the evidence assigns payment and liability to different parties. If one role is unclear, it asks who bears that obligation. The synthetic replay checks wording changes, responsibility changes, and missing terms. Its cases measure retrieval and evidence handling. A reviewer study is needed to measure contracts improved in practice.
+The payment/refund test covers wording changes, responsibility changes, and missing terms. It exercises one mechanism. The package replay uses the same submitted material to show how reviewer confirmations change the path and which memories are available.
+
+### Directed checks in `POST /search`
+
+Each direct check returns a `condition_id`, the trigger, and the evidence to look for. The reviewer can submit `condition_evidence` when the proposal supports or refutes the condition. The quote must occur verbatim in the active proposal and the status is the reviewer's judgment. Confirmed paths carry their quotes and destination memories. A missing or refuted condition stops that branch.
+
+```json
+{
+  "query": "The marketplace collects payments. Refund liability stays with the supplier. New deposits are paying earlier refunds.",
+  "condition_evidence": {
+    "current_receipts_pay_old_obligations": {
+      "status": "confirmed",
+      "quote": "New deposits are paying earlier refunds."
+    }
+  }
+}
+```
 
 ---
 
@@ -86,7 +109,7 @@ The payment/refund workflow shows quoted party roles from the current proposal. 
   - Real `relate-db==1.5.0` `.rl` persistence across shutdown/restart, idempotent duplicate detection returning the exact existing `memory_id`, per-user `.rl` isolation, directional `CONFUSABLE_WITH` / triggered `EVOLVES_TO` Cypher 25 queries, out-of-graph `PendingCandidate` preservation, and `B75` exact numerical verification (with real local Lean 4 compilation when `lean` is on `PATH`).
 - **Context from prior research (`abstract-map-v2`)**:
   - In a prior 8-case analogy blind evaluation, bare frontier reasoning scored `0.706` while injecting legacy uncurated cards scored `0.606`; on DeepSeek, `0.363` vs `0.509` also changed thinking settings. That finding directly motivated **Admission Control** and our **non-coercive strong-model policy** (presenting verbatim quotes + boundaries so strong models and users choose whether to cite).
-  - Whether personal structural memory measurably improves contract-review decisions over *no-memory* and *vector-memory* baselines under identical model and token budgets is scheduled for **Milestone 2** controlled evaluation.
+  - The package replay validates traversal, quote gating and retrieval with synthetic postmortems. A blind reviewer comparison on independent material is needed to measure additional useful checks over a checklist and text-search baseline.
 
 ---
 

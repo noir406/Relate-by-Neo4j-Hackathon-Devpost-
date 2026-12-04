@@ -194,7 +194,7 @@ def admit_memory(
     if len(title) < 4:
         missing.append({"field": "title", "why": "Provide a concise identifying title (>=4 chars)."})
     if len(fact) < 18 or any(p.match(fact) for p in SLOGAN_RE):
-        missing.append({"field": "fact", "why": "Describe concrete actors and who paid/absorbed loss (>=18 chars), not a bare slogan."})
+        missing.append({"field": "fact", "why": "Describe concrete actors and what they did or observed (>=18 chars)."})
     if len(trigger_condition) < 15 or any(p.match(trigger_condition) for p in SLOGAN_RE):
         missing.append({"field": "trigger_condition", "why": "State the boundary condition that triggers this lesson (>=15 chars)."})
     if len(outcome_or_verdict) < 10:

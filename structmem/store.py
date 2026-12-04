@@ -8,7 +8,7 @@ from typing import Any
 
 import relate
 
-from .seed import PUBLIC_SEED
+from .packs import LEGACY_ROUTES, load_pack, validate_pack
 
 
 class RelateMemoryStore:
@@ -22,6 +22,7 @@ class RelateMemoryStore:
         self.db_path = db_path
         self.user_id = user_id
         self.db = relate.connect(db_path)
+        self.pack: dict[str, str] = {}
 
     def close(self) -> None:
         self.db.close()
@@ -47,10 +48,29 @@ class RelateMemoryStore:
         seed_doc: dict[str, Any] | None = None,
         include_synthetic_demo: bool = False,
     ) -> dict[str, int]:
-        if self.is_seeded():
+        rows = self._rows("MATCH (p:MechanismPack) RETURN p.id AS id, p.version AS version")
+        if rows or self.is_seeded():
+            self.pack = rows[0] if rows else {"id": "public-demo", "version": load_pack()["version"]}
+            if seed_doc is not None and self.pack != {"id": seed_doc["id"], "version": seed_doc["version"]}:
+                raise ValueError(f"This Relate file is bound to {self.pack['id']}@{self.pack['version']}. Use a separate file for the selected package.")
             return self.stats()
 
-        doc = seed_doc or PUBLIC_SEED
+        doc = load_pack() if seed_doc is None else seed_doc
+        validate_pack(doc)
+        self.pack = {"id": doc["id"], "version": doc["version"]}
+        self.db.autocommit = False
+        try:
+            self._seed(doc, include_synthetic_demo)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        finally:
+            self.db.autocommit = True
+        return self.stats()
+
+    def _seed(self, doc: dict[str, Any], include_synthetic_demo: bool) -> None:
+        self.db.execute("CREATE (:MechanismPack {id:$id, version:$version})", self.pack)
         for m in doc.get("mechanisms", []):
             self.db.execute(
                 """
@@ -58,7 +78,9 @@ class RelateMemoryStore:
                     id: $id,
                     name: $name,
                     summary: $summary,
-                    required_evidence_json: $req_json
+                    required_evidence_json: $req_json,
+                    route_groups_json: $route_groups,
+                    assessor: $assessor
                 })
                 """,
                 {
@@ -66,6 +88,8 @@ class RelateMemoryStore:
                     "name": m["name"],
                     "summary": m["summary"],
                     "req_json": json.dumps(m.get("required_evidence", []), ensure_ascii=False),
+                    "route_groups": json.dumps(m.get("route_groups", []), ensure_ascii=False),
+                    "assessor": m.get("assessor", ""),
                 },
             )
 
@@ -91,6 +115,7 @@ class RelateMemoryStore:
                 MATCH (u:Mechanism {id: $from_id}), (v:Mechanism {id: $to_id})
                 CREATE (u)-[:EVOLVES_TO {
                     prob: $prob,
+                    condition_id: $condition_id,
                     trigger: $trigger,
                     evidence_note: $evidence_note
                 }]->(v)
@@ -98,7 +123,8 @@ class RelateMemoryStore:
                 {
                     "from_id": e["from_id"],
                     "to_id": e["to_id"],
-                    "prob": float(e.get("prob", 0.0)),
+                    "prob": float(e["prob"]) if e.get("prob") is not None else None,
+                    "condition_id": e.get("condition_id", ""),
                     "trigger": e["trigger"],
                     "evidence_note": e.get("evidence_note", ""),
                 },
@@ -134,10 +160,7 @@ class RelateMemoryStore:
 
         if include_synthetic_demo:
             for pm in doc.get("synthetic_demo_memories", []):
-                self.insert_memory(pm)
-
-        self.db.commit()
-        return self.stats()
+                self.insert_memory(pm, commit=False)
 
     def stats(self) -> dict[str, int]:
         queries = {
@@ -156,30 +179,37 @@ class RelateMemoryStore:
             """
             MATCH (m:Mechanism {id: $id})
             RETURN m.id AS id, m.name AS name, m.summary AS summary,
-                   m.required_evidence_json AS req_json
+                   m.required_evidence_json AS req_json, m.route_groups_json AS route_groups_json,
+                   m.assessor AS assessor
             """,
             {"id": mechanism_id},
         )
         if not rows:
             return None
-        row = rows[0]
-        row["required_evidence"] = json.loads(row.pop("req_json", "[]"))
-        return row
+        return self._mechanism(rows[0])
 
     def list_mechanisms(self) -> list[dict[str, Any]]:
         rows = self._rows(
             """
             MATCH (m:Mechanism)
             RETURN m.id AS id, m.name AS name, m.summary AS summary,
-                   m.required_evidence_json AS req_json
+                   m.required_evidence_json AS req_json, m.route_groups_json AS route_groups_json,
+                   m.assessor AS assessor
             ORDER BY m.id
             """
         )
-        for r in rows:
-            r["required_evidence"] = json.loads(r.pop("req_json", "[]"))
-        return rows
+        return [self._mechanism(row) for row in rows]
 
-    def insert_memory(self, mem: dict[str, Any]) -> dict[str, Any]:
+    def _mechanism(self, row: dict[str, Any]) -> dict[str, Any]:
+        row["required_evidence"] = json.loads(row.pop("req_json", None) or "[]")
+        row["route_groups"] = json.loads(row.pop("route_groups_json", None) or "[]")
+        if self.pack.get("id") == "public-demo":
+            row["legacy_keywords"] = LEGACY_ROUTES.get(row["id"], [])
+            if row["id"] == "B37a":
+                row["assessor"] = "payment_liability"
+        return row
+
+    def insert_memory(self, mem: dict[str, Any], *, commit: bool = True) -> dict[str, Any]:
         mem_id = str(mem.get("id") or f"MEM-{int(time.time() * 1000)}")
         created_at = str(mem.get("created_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         rec = {
@@ -216,7 +246,8 @@ class RelateMemoryStore:
             """,
             rec,
         )
-        self.db.commit()
+        if commit:
+            self.db.commit()
         return rec
 
     def insert_pending_candidate(self, cand: dict[str, Any]) -> dict[str, Any]:
@@ -299,21 +330,32 @@ class RelateMemoryStore:
             {"id": mechanism_id},
         )
 
-        # Strictly follow recorded outgoing EVOLVES_TO direction with non-empty trigger
-        evolves_to = self._rows(
+        return {
+            "mechanism": mech,
+            "memories": memories,
+            "confusable": confusable,
+            "evolves_to": self.evolution_neighbors(mechanism_id, max_next_hops),
+            "axioms": self.list_axioms(mechanism_id),
+        }
+
+    def evolution_neighbors(self, mechanism_id: str, limit: int = 3) -> list[dict[str, Any]]:
+        return self._rows(
             """
             MATCH (m:Mechanism {id: $id})-[e:EVOLVES_TO]->(n:Mechanism)
             RETURN n.id AS to_id, n.name AS to_name, n.summary AS to_summary,
-                   e.prob AS prob, e.trigger AS trigger, e.evidence_note AS evidence_note
-            ORDER BY e.prob DESC
+                   e.prob AS prob, e.condition_id AS condition_id, e.trigger AS trigger,
+                   e.evidence_note AS evidence_note
+            ORDER BY e.prob DESC, n.id
             LIMIT $limit
             """,
-            {"id": mechanism_id, "limit": int(max_next_hops)},
+            {"id": mechanism_id, "limit": max(0, min(int(limit), 20))},
         )
 
+    def list_axioms(self, mechanism_id: str | None = None) -> list[dict[str, Any]]:
         axioms = self._rows(
             """
-            MATCH (a:Axiom)-[:VERIFIES]->(m:Mechanism {id: $id})
+            MATCH (a:Axiom)-[:VERIFIES]->(m:Mechanism)
+            WHERE $id IS NULL OR m.id = $id
             RETURN a.id AS id, a.rule_version AS rule_version, a.name AS name,
                    a.verifier_kind AS verifier_kind, a.implemented AS implemented,
                    a.lean_def AS lean_def, a.summary AS summary, a.slots_json AS slots_json
@@ -323,13 +365,7 @@ class RelateMemoryStore:
         for ax in axioms:
             ax["slots_schema"] = json.loads(ax.pop("slots_json", "[]"))
 
-        return {
-            "mechanism": mech,
-            "memories": memories,
-            "confusable": confusable,
-            "evolves_to": evolves_to,
-            "axioms": axioms,
-        }
+        return axioms
 
     def get_cached_verification(self, cache_key: str) -> dict[str, Any] | None:
         rows = self._rows(

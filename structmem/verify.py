@@ -13,6 +13,7 @@ from __future__ import annotations
 from fractions import Fraction
 import hashlib
 import json
+from math import lcm, prod
 import os
 import shutil
 import subprocess
@@ -121,6 +122,9 @@ def verify_b75(
     input_source: str = "request://inline",
     store: RelateMemoryStore | None = None,
     run_lean: bool = False,
+    *,
+    rule_id: str = "B75",
+    rule_version: str = B75_RULE_VERSION,
 ) -> dict[str, Any]:
     """Verify B75 (Base-Rate Fallacy / False-Positive Dominance) with versioned caching & optional real Lean 4 check."""
     s = slots or {}
@@ -128,8 +132,8 @@ def verify_b75(
 
     if err:
         return {
-            "rule_id": "B75",
-            "rule_version": B75_RULE_VERSION,
+            "rule_id": rule_id,
+            "rule_version": rule_version,
             "status": "INVALID_INPUT",
             "reason": err,
             "input_source": input_source,
@@ -140,8 +144,8 @@ def verify_b75(
 
     if missing or norm is None:
         return {
-            "rule_id": "B75",
-            "rule_version": B75_RULE_VERSION,
+            "rule_id": rule_id,
+            "rule_version": rule_version,
             "status": "CONDITIONAL",
             "reason": f"Missing required B75 parameters: {missing} (or supply direct integer tp and fp).",
             "missing_slots": missing,
@@ -152,7 +156,7 @@ def verify_b75(
         }
 
     cache_key = hashlib.sha256(
-        json.dumps({"rule_id": "B75", "rule_version": B75_RULE_VERSION, "inputs": norm}, sort_keys=True).encode("utf-8")
+        json.dumps({"rule_id": rule_id, "rule_version": rule_version, "inputs": norm}, sort_keys=True).encode("utf-8")
     ).hexdigest()[:24]
 
     audit_key = f"{cache_key}:lean"
@@ -183,8 +187,8 @@ def verify_b75(
         lean_verified, lean_witness = _run_real_lean_b75(tp_cmp, fp_cmp, holds)
 
     result = {
-        "rule_id": "B75",
-        "rule_version": B75_RULE_VERSION,
+        "rule_id": rule_id,
+        "rule_version": rule_version,
         "status": status,
         "reason": (
             f"False positives ({fp_val:g}) exceed true positives ({tp_val:g}); positive predictive value is only {ppv}."
@@ -203,8 +207,8 @@ def verify_b75(
     if store is not None:
         store.put_cached_verification(
             cache_key=audit_key if lean_verified else cache_key,
-            rule_id="B75",
-            rule_version=B75_RULE_VERSION,
+            rule_id=rule_id,
+            rule_version=rule_version,
             normalized_inputs=norm,
             status=status,
             result=result,
@@ -213,3 +217,113 @@ def verify_b75(
         )
 
     return result
+
+
+def _verify_simpson(rule: dict[str, Any], slots: dict[str, Any] | None, input_source: str) -> dict[str, Any]:
+    """Check stratified direction and its pooled rate exactly from integer counts."""
+    result = {
+        "rule_id": rule["id"],
+        "rule_version": rule["rule_version"],
+        "input_source": input_source,
+        "cache_hit": False,
+        "lean_verified": False,
+        "lean_witness": None,
+    }
+    strata = (slots or {}).get("strata")
+    if strata is None:
+        return dict(result, status="CONDITIONAL", missing_slots=["strata"], reason="Supply success counts and totals for both arms in each stratum.")
+    if not isinstance(strata, list) or len(strata) < 2:
+        return dict(result, status="INVALID_INPUT", reason="Supply at least two strata.")
+    fields = ("a_success", "a_total", "b_success", "b_total")
+    pairs = []
+    counts = [0, 0, 0, 0]
+    for index, row in enumerate(strata):
+        if not isinstance(row, dict) or any(type(row.get(key)) is not int for key in fields):
+            return dict(result, status="INVALID_INPUT", reason=f"Stratum {index + 1} needs integer success counts and totals for A and B.")
+        a, a_total, b, b_total = (row[key] for key in fields)
+        if not (a_total > 0 and b_total > 0 and 0 <= a <= a_total and 0 <= b <= b_total):
+            return dict(result, status="INVALID_INPUT", reason=f"Stratum {index + 1} has an invalid count or denominator.")
+        pairs.append((Fraction(a, a_total), Fraction(b, b_total)))
+        counts = [left + right for left, right in zip(counts, (a, a_total, b, b_total))]
+    a, a_total, b, b_total = counts
+    a_pooled, b_pooled = Fraction(a, a_total), Fraction(b, b_total)
+    reversal = (all(x > y for x, y in pairs) and a_pooled < b_pooled) or (
+        all(x < y for x, y in pairs) and a_pooled > b_pooled
+    )
+    return dict(
+        result,
+        status="HOLDS" if reversal else "REFUTED",
+        reason="The pooled comparison reverses the strict within-stratum direction."
+        if reversal else "The supplied counts do not show a strict pooled reversal.",
+        stratum_rates=[{"a": str(x), "b": str(y)} for x, y in pairs],
+        pooled_rates={"a": str(a_pooled), "b": str(b_pooled)},
+    )
+
+
+def verify_rule(
+    store: RelateMemoryStore,
+    rule_id: str,
+    slots: dict[str, Any] | None,
+    input_source: str,
+    run_lean: bool = False,
+) -> dict[str, Any]:
+    rule = next((row for row in store.list_axioms() if row["id"] == rule_id), None)
+    if rule and rule["implemented"]:
+        if rule["verifier_kind"] == "quantitative_screening":
+            return verify_b75(slots, input_source, store, run_lean, rule_id=rule_id, rule_version=rule["rule_version"])
+        if rule["verifier_kind"] == "quantitative_simpson":
+            return _verify_simpson(rule, slots, input_source)
+        if rule["verifier_kind"] == "quantitative_gamble":
+            return _verify_discrete_gamble(rule, slots, input_source)
+    return {
+        "rule_id": rule_id,
+        "rule_version": rule["rule_version"] if rule else None,
+        "status": "NOT_IMPLEMENTED",
+        "reason": "This package does not enable an implemented verifier for the requested rule.",
+        "input_source": input_source,
+        "lean_verified": False,
+        "lean_witness": None,
+    }
+
+
+def _verify_discrete_gamble(rule: dict[str, Any], slots: dict[str, Any] | None, input_source: str) -> dict[str, Any]:
+    """Compare the exact population mean and a representative multiplicative path."""
+    result = {
+        "rule_id": rule["id"],
+        "rule_version": rule["rule_version"],
+        "input_source": input_source,
+        "cache_hit": False,
+        "lean_verified": False,
+        "lean_witness": None,
+    }
+    outcomes = (slots or {}).get("outcomes")
+    if outcomes is None:
+        return dict(result, status="CONDITIONAL", missing_slots=["outcomes"], reason="Supply each possible outcome's probability and multiplier.")
+    if not isinstance(outcomes, list) or not outcomes:
+        return dict(result, status="INVALID_INPUT", reason="Supply a finite list of outcomes.")
+    try:
+        pairs = [(Fraction(str(item["prob"])), Fraction(str(item["mult"]))) for item in outcomes]
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return dict(result, status="INVALID_INPUT", reason="Each outcome needs rational prob and mult values.")
+    if any(prob < 0 or mult < 0 for prob, mult in pairs) or sum(prob for prob, _ in pairs) != 1:
+        return dict(result, status="INVALID_INPUT", reason="Probabilities must sum exactly to 1 and all values must be nonnegative.")
+    mean = sum(prob * mult for prob, mult in pairs)
+    result["exact_mean_multiplier"] = str(mean)
+    if mean <= 1:
+        return dict(result, status="REFUTED", reason="The single-period population mean does not exceed 1.")
+    active = [(prob, mult) for prob, mult in pairs if prob]
+    if any(mult == 0 for _, mult in active):
+        return dict(result, status="HOLDS", reason="The population mean exceeds 1 and a positive-probability outcome absorbs the path at zero.")
+    cycle = lcm(*(prob.denominator for prob, _ in active))
+    powers = [(int(prob * cycle), mult) for prob, mult in active]
+    # Estimate the numerator/denominator size before constructing exact large powers.
+    bits = sum(power * (mult.numerator.bit_length() + mult.denominator.bit_length()) for power, mult in powers)
+    if bits > 2_000_000:
+        return dict(result, status="CONDITIONAL", reason="The exact representative cycle exceeds the verifier's computation budget.")
+    decay = prod(mult ** power for power, mult in powers) < 1
+    return dict(
+        result,
+        status="HOLDS" if decay else "REFUTED",
+        reason="The population mean exceeds 1 while the representative multiplicative path decays."
+        if decay else "The exact representative multiplicative cycle does not decay.",
+    )

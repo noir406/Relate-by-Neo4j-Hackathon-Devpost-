@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from structmem.api import StructMemService
 from structmem.llm_client import OpenAICompatClient, load_dotenv
@@ -72,8 +73,15 @@ HTML_UI = """<!doctype html>
         <option value="strong">strong (quote + boundaries + questions; model/user chooses)</option>
         <option value="fast">fast (high-confidence direct citation)</option>
       </select>
-      <label>Optional B75 Numerical Check JSON (e.g. screening test tp vs fp)</label>
+      <label for="rule">Numerical rule (optional)</label>
+      <input id="rule" placeholder="B75 or B76" />
+      <label>Numerical inputs (optional JSON)</label>
       <input id="b75" placeholder='{"total":10000,"actual_pos":10,"sensitivity":1.0,"fpr":0.01}' />
+      <details>
+        <summary>Confirm a directed condition</summary>
+        <label for="conditions">Condition ID, reviewer status, and quote from the proposal (JSON)</label>
+        <textarea id="conditions" rows="2"></textarea>
+      </details>
       <button onclick="runSearch()">Query Relate (.rl)</button>
       <p id="reviewOut" role="status"></p>
       <details><summary>Response details</summary><pre id="searchOut"></pre></details>
@@ -112,12 +120,17 @@ async function runSearch() {
   let slots = null;
   const rawSlots = document.getElementById('b75').value.trim();
   if (rawSlots) { try { slots = JSON.parse(rawSlots); } catch (e) { alert('Invalid JSON'); return; } }
+  let conditionEvidence = null;
+  const rawEvidence = document.getElementById('conditions').value.trim();
+  if (rawEvidence) { try { conditionEvidence = JSON.parse(rawEvidence); } catch (e) { alert('Invalid condition JSON'); return; } }
   const r = await fetch('/search', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({
       query: document.getElementById('q').value,
       target_tier: document.getElementById('tier').value,
       axiom_inputs: slots,
+      axiom_id: document.getElementById('rule').value.trim() || undefined,
+      condition_evidence: conditionEvidence,
       input_source: 'ui://proposal-review'
     })
   });
@@ -133,6 +146,13 @@ async function runSearch() {
   if (result.missing_evidence_questions?.length) messages.push(result.missing_evidence_questions[0]);
   const memory = result.recalled_memories?.[0];
   if (memory) messages.push('Past case: ' + memory.raw_text);
+  for (const path of result.confirmed_evolution_paths ?? []) {
+    messages.push('Directed path: ' + path.mechanism_ids.join(' → '));
+    if (path.recalled_memories.length) messages.push('Past case: ' + path.recalled_memories[0].raw_text);
+    for (const check of path.next_checks.filter(item => item.trigger_status === 'unverified_check_needed')) {
+      messages.push(check.check_question);
+    }
+  }
   document.getElementById('reviewOut').textContent = messages.join('\\n\\n') || result.route?.reason || result.error || 'Review complete.';
   refreshStats();
 }
@@ -158,7 +178,8 @@ def make_handler(service: StructMemService):
             if self.path == "/health":
                 return self._send(
                     200,
-                    json.dumps({"status": "ok", "db_path": service.store.db_path, "user_id": service.store.user_id}).encode("utf-8"),
+                    json.dumps({"status": "ok", "db_path": service.store.db_path, "user_id": service.store.user_id,
+                                "mechanism_pack": service.store.pack}).encode("utf-8"),
                 )
             if self.path == "/graph/stats":
                 return self._send(200, json.dumps(service.store.stats(), ensure_ascii=False).encode("utf-8"))
@@ -187,6 +208,8 @@ def make_handler(service: StructMemService):
                     input_source=str(body.get("input_source") or "http://search"),
                     target_tier=str(body.get("target_tier") or "strong"),
                     max_next_hops=int(body.get("max_next_hops") or 3),
+                    condition_evidence=body.get("condition_evidence"),
+                    axiom_id=body.get("axiom_id"),
                 )
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
@@ -211,19 +234,24 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--db", default=os.environ.get("RELATE_DB_PATH") or os.path.join(ROOT, "user_memory.rl"))
+    ap.add_argument("--db", default=os.environ.get("RELATE_DB_PATH"))
     ap.add_argument("--user", default="local-user")
+    ap.add_argument("--pack", help="Seed package name or JSON path. Brand-new default store uses project-decisions.")
     ap.add_argument("--demo-seed", action="store_true", help="Preload clearly labeled synthetic demo memories")
     ap.add_argument("--lean", action="store_true", help="Run Lean for numeric audit requests with no cached witness")
     args = ap.parse_args()
 
     llm = OpenAICompatClient(cache_dir=os.path.join(ROOT, ".cache"))
+    db_name = "user_memory" if args.pack == "public-demo" else Path(args.pack or "project_decisions").stem
+    db_path = args.db or os.path.join(ROOT, db_name + ".rl")
+    pack = args.pack or ("project-decisions" if not os.path.exists(db_path) else None)
     svc = StructMemService(
-        db_path=args.db, user_id=args.user, include_synthetic_demo=args.demo_seed, llm=llm, run_lean=args.lean,
+        db_path=db_path, user_id=args.user, include_synthetic_demo=args.demo_seed, llm=llm, run_lean=args.lean,
+        mechanism_pack=pack,
     )
     # Relate DB-API connections are thread-affine (threadsafety=1), so HTTPServer handles requests on owner thread.
     srv = HTTPServer((args.host, args.port), make_handler(svc))
-    print(f"StructMem on Relate listening at http://{args.host}:{args.port} (db={args.db}, user={args.user}, llm={llm.enabled})")
+    print(f"StructMem on Relate listening at http://{args.host}:{args.port} (db={db_path}, pack={svc.store.pack['id']}, llm={llm.enabled})")
     try:
         srv.serve_forever()
     finally:
