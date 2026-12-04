@@ -1,0 +1,260 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-05",
+  "purpose": "为预付款核查（B37a）评测提供可复核的真实公开合同材料；每条都记录公告/附件 URL、页级证据与文本提取说明。",
+  "honesty_note": "此前对话线索中的备案合同号 2024HTBA05289 / 2023HTBA00140 经公开检索未能定位到可打开的公告或合同附件，因此未收录、也不作为证据。本清单只登记本轮实际取得并可复核的材料；缺失的族（真实第三方代收、真实退款责任外移）继续使用 synthetic 样本，见 docs/real-materials.md 的待补项。",
+  "cases": [
+    {
+      "id": "gansu-qyzc-2025-0438-02",
+      "title": "庆阳市人民医院彩超等医疗设备采购项目（2包）政府采购合同",
+      "material_type": "signed_contract_pdf",
+      "source": "public",
+      "contract_no": "QYZC2025-0438-02",
+      "parties": {
+        "buyer": "庆阳市人民医院",
+        "supplier": "甘肃懿鸿商贸有限公司"
+      },
+      "amount_cny": 1998900.0,
+      "sign_date": "2026-01-08",
+      "provenance": {
+        "site": "甘肃政府采购网（www.ccgp-gansu.gov.cn）",
+        "announcement_title": "庆阳市人民医院彩超等医疗设备采购项目（2包）政府采购合同公告",
+        "document_url": "https://www.ccgp-gansu.gov.cn/uploader-gpms/upload/commoninfo/2026/1/9/1767955173848_2379.pdf?accessCode=c9d23d4f9aaca27f7acb94e310ded01c6e7d73358ccb7909de1d726280c4d5ab4fd6df47c0ddedad0123df61697fb55deeff01c24abc039a4b952d7e7a4abaea66d0496d4603c731879c2d4125778b65",
+        "mirror_urls": [
+          "https://gansu.zhaobiao.cn/other_v_e1ff6177a089e0380d9b22b2d71e2b0d.html",
+          "https://www.120bid.com/view/466/iOavopsBg7S5K-632WMn.html"
+        ],
+        "announcement_page_status": "只定位到官方域名下的合同附件直链；公告正文页 URL 未直接取到，标题与合同编号来自检索命中。镜像页重访返回 HTTP 521。",
+        "retrieved": "2026-12-05",
+        "pdf_pages": 30,
+        "pdf_sha256": "ca3349cb3527fe96fb5ea4928bd99d4228745df2bda914201aa15cd290bd1c51",
+        "pdf_bytes": 21676864,
+        "text_file": "data/real_cases/gansu-qyzc-2025-0438-02.txt",
+        "text_extraction": "PDF 文本层为 GBK 编码且 ToUnicode 映射缺失；用 pdf_zh_extract.py 解码内容流并按页拼接。该件是扫描件的 OCR 文本层，个别字符本身缺失（如第 5 页的“30???货”），关键条款已对照渲染页面人工核对（evidence[].check=image）。",
+        "clause_pages": {
+          "contract_header": 1,
+          "payment_and_bond_checkbox": 5,
+          "general_terms_12_2_13_3": 11,
+          "special_terms_12_2_13_2": 15,
+          "special_terms_13_3": 16,
+          "signoff_sheet": 29
+        }
+      },
+      "expected": {
+        "assessment": "insufficient",
+        "payment": "甘肃懿鸿商贸有限公司",
+        "delivery": "甘肃懿鸿商贸有限公司",
+        "refund": null,
+        "backstop_state": "missing"
+      },
+      "why_this_material": [
+        "真实合同写的是 30% 预付款、验收后付至 97%、3% 尾款，容易被误读成 30% 预付款 + 3% 履约保证金。",
+        "通用条款 13.3 是“退还履约保证金”的模板话术，但专用条款 13.2/13.3 均为“/”，且合同履行栏明确勾选“不收取履约保证金”。",
+        "全文没有“退还/返还预付款”的条款，因此正确结论应是退款义务主体缺失、需要补证据，而不是“有担保兜底”。"
+      ],
+      "evidence": [
+        {
+          "fact": "payment",
+          "clause": "通用条款 12.2 合同价款支付",
+          "page": 11,
+          "quote": "甲方原则上应当自收到发票后10个工作日内将资金支付到合同约定的乙方账户",
+          "check": "text"
+        },
+        {
+          "fact": "payment_terms_fragment",
+          "clause": "合同协议 2(3) 付款方式（文本层缺字）",
+          "page": 5,
+          "quote": "支付合同货款的30",
+          "check": "text"
+        },
+        {
+          "fact": "payment_terms",
+          "clause": "合同协议 2(3) 付款方式",
+          "page": 5,
+          "quote": "合同签订后，支付合同货款的30%；供货安装到位，经验收合格后，支付至合同金额的97%；剩余3%的合同货款，在履行完合同约定的所有内容和义务后由采购人支付。",
+          "check": "image"
+        },
+        {
+          "fact": "bond_checkbox",
+          "clause": "3 合同履行 (2) 履约担保",
+          "page": 5,
+          "quote": "是否收取履约保证金：□是 ?否",
+          "check": "text",
+          "note": "文本层把勾选框渲染成“?”，页面图像为 ☑否。"
+        },
+        {
+          "fact": "general_bond_refund",
+          "clause": "通用条款 13.3",
+          "page": 11,
+          "quote": "13.3 甲方在项目通过验收后按照【政府采购合同专用条款】规定的时间内将履约保证金退还乙方",
+          "check": "image",
+          "note": "文本层此处有换行空格（“退 还乙方”）。"
+        },
+        {
+          "fact": "special_bond_13_2",
+          "clause": "专用条款 13.2",
+          "page": 15,
+          "quote": "第二节第13.2款 履约保证金不予退还的情形 /",
+          "check": "image"
+        },
+        {
+          "fact": "special_bond_13_3",
+          "clause": "专用条款 13.3",
+          "page": 16,
+          "quote": "第二节第13.3款 履约保证金退还时间及逾期退还的违约金 /",
+          "check": "image"
+        }
+      ],
+      "limitations": "OCR 文本层有缺字；evidence 中标 check=image 的片段是对照页面图像人工转录，其余引用与文本层逐字一致。"
+    },
+    {
+      "id": "fujian-350001-fjxfzb-gk-2026017",
+      "title": "福建理工大学城环学院水环境监测与治理技术综合实训平台采购项目政府采购合同",
+      "material_type": "contract_pdf_from_contract_announcement",
+      "source": "public",
+      "contract_no": "[350001]FJXFZB[GK]2026017",
+      "parties": {
+        "buyer": "福建理工大学",
+        "supplier": "福建天健生物科技有限公司"
+      },
+      "amount_cny": 428000.0,
+      "sign_date": "2026-12-02",
+      "provenance": {
+        "site": "福建省政府采购网（zfcg.czt.fujian.gov.cn）",
+        "announcement_title": "福建理工大学福建理工大学城环学院水环境监测与治理技术综合实训平台采购项目政府采购合同公告",
+        "announcement_url": "https://fj.zhiliaobiaoxun.com/article/121766561",
+        "related_result_announcement": "http://www.ccgp.gov.cn/cggg/dfgg/zbgg/202611/t20261102_27603965.htm",
+        "document_url": "https://zfcg.czt.fujian.gov.cn/gpx-bid-file/tenant/350425/2024/12/29/project/gpx-contract/8a1d0597a1266c0801a235743746237f.pdf?accessCode=8a85ac0bbc9ecf1a7222e233bf07ce91",
+        "retrieved": "2026-12-05",
+        "pdf_pages": 22,
+        "pdf_sha256": "c5bbcfa2add6d03b611569ebb840bd0f3bc6fad0096269d706ebdedd941ac646",
+        "pdf_bytes": 704969,
+        "text_file": "data/real_cases/fujian-350001-fjxfzb-gk-2026017.txt",
+        "text_extraction": "PyMuPDF 文本层，含少量康熙部首（⾦/⼈/⻔），已用 NFKC 兼容映射归一；其余标点保持原样。",
+        "clause_pages": {
+          "contract_header": 1,
+          "payment_table_and_prepayment_guarantee": 4,
+          "performance_bond_and_acceptance": 5,
+          "general_terms_13_3": 11,
+          "special_terms_13_2_13_3": 17,
+          "termination_remedy": 21
+        }
+      },
+      "expected": {
+        "assessment": "backstopped",
+        "payment": "福建天健生物科技有限公司",
+        "delivery": "福建天健生物科技有限公司",
+        "refund": null,
+        "backstop_state": "covered"
+      },
+      "why_this_material": [
+        "80% 预付款 + 80% 预付款保证金（可为见索即付保函）；设备最终验收后预付款保证金无息返还。",
+        "另有 21,400 元履约保证金（保函/保险），与预付款保证金同时出现，适合检验系统是否把两个保证金混为一谈。",
+        "合同没有逐字写明“交付失败时哪一主体返还预付款”，退款义务主体应报缺失；但明确指向预付款的保证金足以支撑‘有兜底’。"
+      ],
+      "evidence": [
+        {
+          "fact": "payment_terms",
+          "clause": "第一章 2.(3) 付款方式 第1期",
+          "page": 4,
+          "quote": "金额80%的预付款保证金",
+          "check": "text"
+        },
+        {
+          "fact": "payment_ratio",
+          "clause": "第一章 2.(3) 付款方式 第1期",
+          "page": 4,
+          "quote": "支付合同总金额80%的预付款",
+          "check": "text"
+        },
+        {
+          "fact": "bond_amount",
+          "clause": "第一章 3.(3) 履约担保",
+          "page": 5,
+          "quote": "收取履约保证金金额：21,400.00元",
+          "check": "text"
+        },
+        {
+          "fact": "bond_refund",
+          "clause": "第一章 3.(3) 履约担保期限",
+          "page": 5,
+          "quote": "该履约保证金保函经使用部门确认乙方完整履行合同后30日内无息",
+          "check": "text"
+        }
+      ],
+      "limitations": "合同 PDF 首页“签订时间”是系统占位符 signTimePostilSign，签约日期以合同公告（2026-12-02）为准。公告正文页使用 JS 渲染，本轮通过公开镜像页读取公告信息。"
+    },
+    {
+      "id": "hunan-cscg-gk-202211210063-1",
+      "title": "长沙市中心医院神经外科导航系统采购合同公告（合同预览）",
+      "material_type": "official_contract_announcement_preview",
+      "source": "public",
+      "contract_no": "CSCG-GK-202211210063-1",
+      "parties": {
+        "buyer": "长沙市中心医院",
+        "supplier": "湖南中邦恒盛医药有限公司"
+      },
+      "amount_cny": 1984000.0,
+      "sign_date": "双方签章时间（公告 2023-02-03 发布）",
+      "provenance": {
+        "site": "长沙市政府采购网（changs.ccgp-hunan.gov.cn）",
+        "announcement_title": "长沙市中心医院神经外科导航系统采购合同公告",
+        "announcement_url": "http://changs.ccgp-hunan.gov.cn/gp/showNotice.html?articleType=2&basicArea=changsha&basicId=268812",
+        "api_payload_url": "http://changs.ccgp-hunan.gov.cn/gp/gpcategory/showNew/268812",
+        "published": "2023-02-03",
+        "retrieved": "2026-12-05",
+        "source_payload_sha256": "cf1ee94af09472db148617f93e4ee7a9444a7733aef920d8e04c3f94f4f8ea4e",
+        "text_file": "data/real_cases/hunan-cscg-gk-202211210063-1.txt",
+        "text_extraction": "公告页为 JS 渲染；从其公开 JSON 接口取 articleContent 后去 HTML 标签。合同附件《医疗设备政府采购合同附件》经 basic/getFile 接口返回 HTTP 500，未能取得；本材料只覆盖公告预览正文。",
+        "clause_pages": {
+          "contract_header": 2,
+          "settlement_and_prepayment_guarantee": 4,
+          "acceptance_clause": 5
+        }
+      },
+      "expected": {
+        "assessment": "backstopped",
+        "payment": "湖南中邦恒盛医药有限公司",
+        "delivery": "湖南中邦恒盛医药有限公司",
+        "refund": null,
+        "backstop_state": "covered"
+      },
+      "why_this_material": [
+        "付款条款写明“甲方在收到合格的预付款保函后，预付合同金额的80%至乙方开具预付款保函所在银行账户”，是明确的预付款保函兜底。",
+        "收款账户是乙方（供应商）在长沙银行湘银支行的账户，不是第三方代收；退款义务主体在预览正文中没有逐字出现。",
+        "第二期付款同时退还预付款保函，能检验系统是否把“退还保函”误读成“退还预付款”。"
+      ],
+      "evidence": [
+        {
+          "fact": "payment_terms",
+          "clause": "4.1 资金支付方式 第1次分期",
+          "page": 4,
+          "quote": "甲方在收到合格的预付款保函后，预付合同金额的80%至乙方开具预付款保函所在银行账户",
+          "check": "text"
+        },
+        {
+          "fact": "account",
+          "clause": "4.2 收款账户",
+          "page": 4,
+          "quote": "长沙银行湘银支行(湖南中邦恒盛医药有限公司:810000031255000004)",
+          "check": "text"
+        },
+        {
+          "fact": "second_installment",
+          "clause": "4.1 资金支付方式 第2次分期",
+          "page": 4,
+          "quote": "货到验收合格后支付合同款的10%同时退还预付款保函",
+          "check": "text"
+        },
+        {
+          "fact": "retention",
+          "clause": "4.1 资金支付方式 第3次分期",
+          "page": 4,
+          "quote": "余下10%的合同款自验收合格之日起设备正常运行贰年后一次性无息付清尾款",
+          "check": "text"
+        }
+      ],
+      "limitations": "合同附件未取得，验收/违约/退款细节无法逐字核对；该件只能证明公告预览正文中的付款与保函安排。"
+    }
+  ]
+}

@@ -1,10 +1,25 @@
-"""Buyer-side prepayment review. Keep observations, decisions, and past cases separate."""
+"""Buyer-side prepayment review. Keep observations, decisions, and past cases separate.
+
+The extractor is intentionally conservative: a fact is only reported when the
+contract text states it, and every reported value carries a verbatim quote.
+Public procurement contracts are longer and messier than the demo fixtures, so
+three normalization steps run before extraction:
+
+1. CJK compatibility radicals from PDF text layers (e.g. ``⾦``, ``⼈``) are
+   mapped to their unified ideographs; other punctuation is kept verbatim.
+2. Party headers (``甲方/乙方``, ``采购人``, ``供应商``) are resolved to full
+   names so a quote that names only ``乙方`` can still report the company.
+3. Role-based prose patterns (``支付到合同约定的乙方账户``) complement the
+   label-based patterns (``收款账户户名：…``); a matched role token is
+   resolved through the party headers.
+"""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import re
 from typing import Any
+import unicodedata
 
 from .llm_client import OpenAICompatClient, extract_json_object
 from .store import RelateMemoryStore
@@ -24,28 +39,48 @@ ASK = {
 }
 _ENTITY = r"(?P<party>[\w·（）() -]{0,36}?(?:公司|集团|银行|银行支行|机构|平台|工厂|供应商|甲方|乙方|丙方))"
 _EN_PARTY = r"(?P<party>(?:the\s+)?(?:buyer|seller|supplier|contractor|purchaser|payment agent))\b"
+# Chinese role-based prose patterns: the party is a contract alias (乙方/供应商),
+# resolved through the party header block to the full company name.
 _PROSE = {
     "payment": (
         rf"(?:预付款|首款|首期款|订金)(?:全部|直接|统一)?(?:汇入|打入|支付给|付给|转入){_ENTITY}",
         rf"{_ENTITY}(?:直接|受托|仅负责|统一|仅)?(?:收取|接收|代收)(?:全部|首期|本笔|该笔)?(?:预付款|首款|订金)",
         rf"(?:pay|remit|transfer)\b[^.;\n]{{0,75}}\b(?:advance|prepayment|deposit)\b[^.;\n]{{0,35}}\bto\s+{_EN_PARTY}",
         rf"{_EN_PARTY}\s+(?:shall\s+|will\s+)?(?:collects?|receives?)\s+the\s+(?:advance|prepayment|deposit)",
+        # real public contracts: "支付到合同约定的乙方账户" / "向乙方支付合同价款"
+        r"(?:支付|付|汇|转入|打入)(?:到|至|给)?(?:合同约定的|合同规定的|指定的)?(?P<party>乙方|供应商)(?:的)?(?:账户|账户户名)",
+        r"向(?P<party>乙方|供应商)支付(?:合同)?(?:价款|货款|预付款|款项)",
+        r"预付(?:合同)?(?:金额|款)的\d+%(?:至|到)?(?P<party>乙方)[^。；;\n]{0,40}账户",
     ),
     "delivery": (
         rf"(?:供货|交付|履约)由{_ENTITY}(?:负责|完成|承担)",
         rf"{_ENTITY}(?:独立|负责|承担|依约)(?:供货|交付|履约|发货|完成交付)",
         rf"{_EN_PARTY}\s+(?:(?:shall|must|will)\s+)?(?:deliver|supply|delivers|supplies)\b",
+        # real public contracts: "乙方应按照合同要求履约" / "收到乙方交付的货物"
+        r"(?P<party>乙方)(?:应|应当|须|需|负责|承担)?(?:按照|按)?(?:合同|合同约定|约定)?(?:要求|的规定|约定)?(?:履约|履行|提供货物|供货|交付|交货)",
+        r"收到(?P<party>乙方)(?:交付|提供|供货)",
     ),
     "refund": (
         rf"(?:预付款|首款)(?:仅|只)?由{_ENTITY}(?:全额)?(?:退还|返还)",
         rf"{_ENTITY}(?:须|应|负责|承担|必须)(?:全额|无条件)?(?:退还|返还)(?:本笔|该笔|未交付部分的)?(?:预付款|首款|订金)",
         rf"{_EN_PARTY}\s+(?:(?:shall|must|will)\s+)?(?:refund|return|repay|refunds)\b[^.;\n]{{0,55}}\b(?:advance|prepayment|deposit)\b",
+        # real public contracts; exclude refund of the guarantee letter itself
+        r"(?P<party>乙方)(?:应|应当|须|需|负责|承担)?(?:全额|无条件)?(?:退还|返还)(?:已支付|已付|该笔|本笔|未交付部分的)?(?:预付款|合同款项|合同价款|货款)(?!保函|保证金|担保)",
     ),
 }
 _PENDING = re.compile(r"待定|另行协商|另行约定|待补|尚未明确|未约定|不明|未明确|未提交|未签发|正在办理|subject to agreement|tbd|unspecified", re.I)
 _NONE = re.compile(r"无(?:任何)?(?:担保|保函|托管|兜底)|不提供(?:任何)?(?:担保|保函|托管)|未设置(?:担保|保函|托管)|\bno (?:advance payment |refund )?(?:guarantee|escrow)\b|^(?:无|none|not provided)$", re.I)
 _AGENCY = re.compile(r"代收|受托收取|collection agent|collects on behalf", re.I)
-_COVER = re.compile(r"预付款.{0,12}(?:保函|返还担保|返还保证|托管)|(?:保函|担保|托管).{0,22}(?:预付款|首款)|advance payment guarantee|refund guarantee|escrow", re.I)
+# Only a guarantee explicitly pointing at the prepayment is a backstop. A generic
+# 履约保证金/履约担保 clause must not be read as coverage for the prepayment:
+# that is exactly the confusion the real Gansu public contract exposes.
+_COVER = re.compile(
+    r"预付款[^。；;\n]{0,16}(?:保函|保证金|返还担保|返还保证|托管)"
+    r"|(?:保函|担保函)[^。；;\n]{0,20}(?:预付款|首款)"
+    r"|(?:返还|退还|收回)(?:该笔|本笔)?(?:已付)?预付款[^。；;\n]{0,12}(?:保函|担保)"
+    r"|advance payment guarantee|refund guarantee|escrow",
+    re.I,
+)
 _CONDITIONAL = re.compile(r"须另行|拟提供|拟签发|如能提供|以另行签署|尚待|可考虑|签约后(?:再|另行)?提供|计划(?:提供|出具)|(?:shall|will) (?:provide|issue|obtain)|not yet issued", re.I)
 _ALIAS_LINE = re.compile(
     r"(?:^|[；;\n])\s*([甲乙丙]方|Buyer|Seller|Supplier|Purchaser|Contractor|Payment Agent)"
@@ -57,6 +92,34 @@ _NEGATED = {
     "delivery": re.compile(r"不(?:负责|承担)(?:供货|交付|履约)|不予交付"),
     "refund": re.compile(r"不(?:负责|承担)(?:任何)?退款|不(?:退还|返还)|不予退款"),
 }
+# CJK compatibility-radical ranges seen in Chinese PDF text layers.
+_RADICAL_RANGES = ((0x2E80, 0x2EFF), (0x2F00, 0x2FDF), (0xFE30, 0xFE4F))
+# A few radicals have no NFKC decomposition; map the ones observed in public PDFs.
+_RADICAL_FALLBACK = {
+    "⻚": "页", "⻅": "见", "⻔": "门", "⺠": "民", "⻛": "风", "⻓": "长", "⻋": "车", "⻜": "飞",
+}
+_ROLE_COLON = re.compile(
+    r"(?P<role>甲\s*方|乙\s*方|采购人|采购单位|中标[（(]成交[)）]?\s*供应商|供应商)"
+    r"\s*(?:[（(][^）)]{0,8}[)）])?\s*[:：]"
+)
+_NAME_TAIL = re.compile(r"(?:有限责任公司|股份有限公司|有限公司|公司|集团|银行|医院|大学|学院|中心|研究院|事务所|平台|工厂|供销社|合作社)")
+_NAME_STOP = re.compile(r"[_；;，,。\n]|签\s*订|地\s*址|联\s*系|电\s*话|邮\s*编")
+_ACCOUNT_COMPANY = re.compile(r"[（(]\s*([^（()）:：]{2,40}?(?:有限责任公司|股份有限公司|有限公司|公司|集团|医院|大学|中心|平台))\s*[:：>]")
+
+
+def normalize_text(text: str) -> str:
+    """Map CJK compatibility radicals to unified ideographs, keep the rest verbatim."""
+    if not text:
+        return text
+    out: list[str] = []
+    for ch in text:
+        cp = ord(ch)
+        if any(lo <= cp <= hi for lo, hi in _RADICAL_RANGES):
+            mapped = unicodedata.normalize("NFKC", ch)
+            out.append(mapped if mapped != ch else _RADICAL_FALLBACK.get(ch, ch))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _party(value: str) -> str:
@@ -65,6 +128,61 @@ def _party(value: str) -> str:
 
 def _party_key(value: str) -> str:
     return re.sub(r"^the\s+", "", value.strip().casefold())
+
+
+def _clean_party_name(raw: str) -> str:
+    name = raw.strip(" \t\r\n_")
+    name = _NAME_STOP.split(name)[0].strip(" \t\r\n_")
+    return name
+
+
+def _resolve_parties(text: str) -> dict[str, str]:
+    """Map role tokens (甲方/乙方/采购人/供应商/…) to full party names."""
+    parties: dict[str, str] = {}
+    for match in _ROLE_COLON.finditer(text):
+        role = re.sub(r"\s+", "", match.group("role"))
+        segment = text[match.end(): match.end() + 120]
+        name_match = re.match(r"\s*([^\n（(]{1,60})", segment)
+        if not name_match:
+            continue
+        name = _clean_party_name(name_match.group(1))
+        if not (2 <= len(name) <= 40) or not _NAME_TAIL.search(name):
+            continue
+        if "乙" in role or "供应商" in role:
+            key = "乙方"
+        elif "甲" in role or "采购" in role:
+            key = "甲方"
+        else:
+            continue
+        parties.setdefault(key, name)
+    aliases: dict[str, str] = {}
+    if "甲方" in parties:
+        for token in ("甲方", "采购人", "采购单位"):
+            aliases[token] = parties["甲方"]
+    if "乙方" in parties:
+        for token in ("乙方", "供应商", "中标供应商", "中标（成交）供应商", "中标(成交)供应商"):
+            aliases[token] = parties["乙方"]
+    return aliases
+
+
+def _alias_ok(value: str, quote: str, aliases: dict[str, str]) -> bool:
+    for token, name in aliases.items():
+        if value == name and token in quote:
+            return True
+    return False
+
+
+def _payment_target(value: str, quote: str) -> str:
+    """Prefer the company named inside a bank-account clause over the bank branch."""
+    inner = _ACCOUNT_COMPANY.search(value)
+    if inner:
+        return inner.group(1).strip()
+    if re.search(r"银行|支行|分行", value):
+        for candidate in re.finditer(r"[\u4e00-\u9fff]{2,30}?(?:有限责任公司|股份有限公司|有限公司|公司|集团|医院|大学|中心|平台)", quote):
+            name = candidate.group(0)
+            if not re.search(r"银行|支行|分行", name):
+                return name
+    return _party(value)
 
 
 def _quote_state(field: str, quote: str, value: str) -> str:
@@ -81,6 +199,16 @@ def _quote_state(field: str, quote: str, value: str) -> str:
     return "stated"
 
 
+def _score(field: str, row: dict[str, str]) -> int:
+    """Prefer the most specific quote when several rows agree on the same value."""
+    quote = row["quote"]
+    if field == "payment":
+        return 2 if "账户" in quote else 1
+    if field == "delivery":
+        return 2 if any(key in quote for key in ("交付", "供货", "交货", "提供货物")) else 1
+    return 1
+
+
 def _fact(field: str, value: str, quote: str) -> dict[str, str]:
     if _PENDING.search(value) or (
         field != "backstop" and (not _party(value) or _NEGATED[field].search(quote))
@@ -90,17 +218,28 @@ def _fact(field: str, value: str, quote: str) -> dict[str, str]:
 
 
 def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str, dict[str, Any]]:
+    text = normalize_text(text)
     found: dict[str, list[dict[str, str]]] = {field: [] for field in FIELDS}
+    aliases: dict[str, str] = {}
     if llm is not None:
+        # Party headers are parsed first so a model quote that says "乙方" can be
+        # accepted when the model reports the company's full name.
+        aliases = _resolve_parties(text)
         prompt = (
             "从采购合同的原文抽取四项：payment 实际收款主体、delivery 交付义务主体、"
             "refund 预付款退款义务主体、backstop 关于该笔预付款的兜底条款。"
             "主体字段只提取明确条款。意向、否定其他主体担责、催款人的话均不能当成肯定的主体证据。"
-            "每项输出数组，每个元素有 value 和 quote。前三项 value 是原文中的主体简称，"
-            "代收时 quote 要包含代收措辞。backstop 必须抽取明确声明的有担保、无担保或待定。"
+            "每项输出数组，每个元素有 value 和 quote。前三项 value 是原文中的主体（可以是全称，"
+            "也可以是“乙方/供应商”这类合同代称），代收时 quote 要包含代收措辞。"
+            "backstop 必须抽取明确声明的有担保、无担保或待定；只有明确指向预付款的保函、保证金或"
+            "担保才算有兜底，履约保证金本身不是预付款兜底。"
             "例如原文写“兜底安排：无”，backstop 输出 [{\"value\":\"无\",\"quote\":\"兜底安排：无\"}]；"
             "原文写“本合同无担保”，value 和 quote 均为“本合同无担保”。"
             "有相互冲突的肯定条款时全部摘出。缺项用空数组。quote 必须是合同中的逐字连续片段。"
+            "真实政府采购合同的首部通常写“甲方（全称）/乙方（全称）”或“采购人/供应商”并给出全称；"
+            "付款条款常写“支付到合同约定的乙方账户”“向乙方支付…”“收款人：…”。"
+            "合同中的乙方（供应商）一般就是收款到账方和交付义务方；只要付款条款明确指向乙方账户，"
+            "就可以把乙方列为 payment 并引用该付款条款原文。不要因为全称只出现在首部而漏抽。"
             '只输出 JSON，且必须含四个数组：{"payment":[],"delivery":[],"refund":[],"backstop":[]}。'
         )
         answer, _, _ = llm.chat([{"role": "system", "content": prompt}, {"role": "user", "content": text}], temp=0)
@@ -111,12 +250,17 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
             for row in items[field]:
                 if isinstance(row, dict) and isinstance(row.get("quote"), str) and isinstance(row.get("value"), str):
                     value, quote = row["value"].strip(), row["quote"].strip()
+                    if field != "backstop":
+                        value = _party(value)
                     if field == "backstop" and quote:
                         headings = "|".join(map(re.escape, FIELDS[field]))
                         value = re.sub(rf"^(?:{headings})\s*[:：]\s*", "", quote, flags=re.I)
-                    if value and quote and quote in text and value in quote:
+                    if value and quote and quote in text and (value in quote or _alias_ok(value, quote, aliases)):
                         found[field].append(dict(_fact(field, value, quote), source="deepseek"))
-    model_fields = {field for field, rows in found.items() if rows}
+    # A model row wins for its field only when it carries a decisive state. An
+    # "unclear" model row (e.g. a guarantee letter that never names the advance)
+    # must not suppress an explicit clause found in the contract text.
+    model_fields = {field for field, rows in found.items() if rows and any(row["state"] != "unclear" for row in rows)}
     for clause in re.split(r"[;\n；。！？]+|(?<=[.!?])\s+", text):
         quote = clause.strip()
         for field, labels in FIELDS.items():
@@ -125,19 +269,28 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
             pattern = "|".join(map(re.escape, labels))
             label = re.search(rf"(?:{pattern})\s*[:：]\s*(.+)", quote, re.I)
             if label:
-                found[field].append(dict(_fact(field, label[1].strip(), quote), source="pattern"))
+                raw = label[1].strip()
+                if field == "payment":
+                    raw = _payment_target(raw, quote)
+                found[field].append(dict(_fact(field, raw, quote), source="pattern"))
                 continue
             if field == "backstop":
-                if _COVER.search(quote) or _NONE.search(quote):
-                    found[field].append(dict(_fact(field, quote, quote), source="pattern"))
+                matched = _COVER.search(quote)
+                if matched is None and _NONE.search(quote) and re.search(r"担保|保函|兜底|托管", quote):
+                    matched = _NONE.search(quote)
+                if matched:
+                    found[field].append(dict(_fact(field, matched.group(0), quote), source="pattern"))
                 continue
             for predicate in _PROSE[field]:
                 match = re.search(predicate, quote, re.I)
                 if match:
                     found[field].append(dict(_fact(field, match["party"], quote), source="pattern"))
                     break
-    aliases = {_party_key(alias): name.strip().removesuffix(".") for alias, name in _ALIAS_LINE.findall(text)}
-    aliases.update({_party_key(alias): name.strip() for name, alias in _NAMED_ALIAS.findall(text)})
+    if not aliases:
+        aliases = _resolve_parties(text)
+    aliases = {_party_key(alias): name.strip().removesuffix(".") for alias, name in _ALIAS_LINE.findall(text)} | {
+        _party_key(alias): name.strip() for name, alias in _NAMED_ALIAS.findall(text)
+    } | {_party_key(token): name for token, name in aliases.items()}
     facts = {}
     for field, rows in found.items():
         if field != "backstop":
@@ -147,7 +300,7 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
             continue
         known = [row for row in rows if row["state"] != "unclear"]
         signals = {(row["state"], _party_key(row["value"]) if field != "backstop" else "") for row in known}
-        facts[field] = known[0] if len(signals) == 1 else {
+        facts[field] = max(known, key=lambda row: _score(field, row)) if len(signals) == 1 else {
             "state": "unclear", "value": "", "quote": rows[0]["quote"],
         }
         if len(signals) > 1:
@@ -158,14 +311,18 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
 
 def _classify(facts: dict[str, Any]) -> str:
     payment, delivery, refund, backstop = (facts[k] for k in FIELDS)
-    if not all(row["value"] for row in (payment, delivery, refund)):
+    if not payment["value"] or not delivery["value"]:
         return "insufficient"
-    if _party_key(payment["value"]) == _party_key(refund["value"]):
+    if refund["value"] and _party_key(payment["value"]) == _party_key(refund["value"]):
         return "retained"
     if payment["state"] == "agent":
         return "agency"
     if backstop["state"] == "covered":
+        # An explicit prepayment guarantee answers "can the buyer recover it?"
+        # even when the contract never names a refund obligor.
         return "backstopped"
+    if not refund["value"]:
+        return "insufficient"
     return "transferred"
 
 
@@ -203,6 +360,7 @@ def _install_boundaries(store: RelateMemoryStore) -> None:
 def review_prepayment(store: RelateMemoryStore, text: str, llm: OpenAICompatClient | None = None) -> dict[str, Any]:
     if not text.strip():
         raise ValueError("合同输入为空。")
+    text = normalize_text(text)
     if not store.get_mechanism("B37a"):
         raise ValueError("当前机制包缺少 B37a。")
     facts = extract_facts(text, llm)

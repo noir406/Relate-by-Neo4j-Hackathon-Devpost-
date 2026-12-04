@@ -160,11 +160,23 @@ def verify_b75(
     ).hexdigest()[:24]
 
     audit_key = f"{cache_key}:lean"
+    lean_unavailable_key = f"{cache_key}:lean-unavailable"
+    lean_available = bool(shutil.which("lean"))
     if store is not None:
-        cached = store.get_cached_verification(audit_key if run_lean else cache_key)
-        if run_lean and cached is None:
+        accept = False
+        if run_lean:
+            cached = store.get_cached_verification(audit_key)
+            if cached is None and not lean_available:
+                # Without a local Lean toolchain a Lean request can only ever
+                # produce a non-verified result; reuse that prior attempt.
+                cached = store.get_cached_verification(lean_unavailable_key)
+            accept = cached is not None and (
+                not lean_available or cached["result"]["lean_verified"]
+            )
+        else:
             cached = store.get_cached_verification(cache_key)
-        if cached is not None and (not run_lean or cached["result"]["lean_verified"]):
+            accept = cached is not None
+        if accept:
             res = dict(cached["result"])
             # Always preserve the CURRENT request's input_source provenance!
             res["input_source"] = input_source
@@ -205,8 +217,14 @@ def verify_b75(
     }
 
     if store is not None:
+        if lean_verified:
+            store_key = audit_key
+        elif run_lean and not lean_available:
+            store_key = lean_unavailable_key
+        else:
+            store_key = cache_key
         store.put_cached_verification(
-            cache_key=audit_key if lean_verified else cache_key,
+            cache_key=store_key,
             rule_id=rule_id,
             rule_version=rule_version,
             normalized_inputs=norm,

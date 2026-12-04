@@ -83,12 +83,22 @@ python review_contract.py data/demo_prepayment_en.txt --lang en
 python eval_contract_review.py
 # Optional DeepSeek Flash extraction against the same fixtures
 python eval_contract_review.py --env-file .env --no-cache
+
+# 5. Review the verified public-contract materials (provenance in docs/real-materials.md)
+python review_contract.py data/real_cases/fujian-350001-fjxfzb-gk-2026017.txt
+python eval_real_cases.py
+# Optional DeepSeek Flash extraction on the real contracts
+python eval_real_cases.py --env-file .env --no-cache
+# Re-download the original PDFs/JSON and verify their SHA-256
+python tools/fetch_real_materials.py
 ```
 
 ### Optional BYOK LLM Configuration
 Copy `.env.example` to `.env` and set an OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). The provider receives the active proposal or postmortem text when it is used for extraction or routing. Offline mode uses package-defined routing groups with the same Relate store. It supports reproducible examples and may abstain when a free-form paraphrase lacks those cues.
 
 The prepayment CLI accepts UTF-8 contract text and shows the quoted payee, delivery party, refund obligor and refund backstop. It queries the B37a boundary case, its contrasting cases, and the outgoing comparison and evolution edges. The preview extends one more directed evolution hop and prints the trigger and evidence check at each step. In model mode a field with a valid source quotation is taken from the model; the rule extractor supplies fields lacking such a citation. The official DeepSeek client accepts `deepseek-chat` and `deepseek-flash`. See the [prepayment evaluation](docs/prepayment-evaluation.md) for the commands and results.
+
+`data/real_cases/` holds three verified public procurement contracts (Gansu, Fujian, Hunan) with page-level provenance and two confusion traps: a template performance-bond refund clause that must not be read as prepayment coverage, and a contract where an 80% prepayment guarantee coexists with a separate 5% performance bond. `eval_real_cases.py` scores the same four facts, boundary decision, Relate edge and questions against the human-verified reading; see [real materials](docs/real-materials.md) for evidence, limits and the still-missing real families.
 
 To open a second pack with the same store and search service, export a local sandbox bundle and point the server to the resulting file:
 
@@ -121,6 +131,10 @@ Each direct check returns a `condition_id`, the trigger, and the evidence to loo
 
 - **Verified in Milestone 1 (this repository)**:
   - Real `relate-db==1.5.0` `.rl` persistence across shutdown/restart, idempotent duplicate detection returning the exact existing `memory_id`, per-user `.rl` isolation, directional `CONFUSABLE_WITH` / triggered `EVOLVES_TO` Cypher 25 queries, out-of-graph `PendingCandidate` preservation, and `B75` exact numerical verification (with real local Lean 4 compilation when `lean` is on `PATH`).
+- **Real public contracts (`data/real_cases/`, added 2026-12-05)**:
+  - Three public procurement documents were downloaded and read page by page: a Gansu hospital equipment contract (30% prepayment, 3% retention, no performance bond collected), a Fujian university equipment contract (80% prepayment guarantee plus a separate 21,400 CNY performance bond), and a Hunan hospital contract announcement preview (80% prepayment against a prepayment guarantee). The manifest records announcement/attachment URLs, PDF SHA-256, clause pages and how each quote was checked (text layer vs. page image).
+  - `eval_real_cases.py` reports `3/3` contracts and `27/27` checks in both offline and DeepSeek Flash modes. The real set deliberately keeps two failure modes visible: model quotes that are not verbatim are dropped, and a performance-bond boilerplate clause must not be reported as prepayment coverage.
+  - Still absent as real material: a signed contract with an explicit third-party collection arrangement, and one where the refund obligation is explicitly assigned to a different entity from the payee. Those two families remain synthetic and are listed as open items in [real materials](docs/real-materials.md).
 - **Context from prior research (`abstract-map-v2`)**:
   - In a prior 8-case analogy blind evaluation, bare frontier reasoning scored `0.706` while injecting legacy uncurated cards scored `0.606`; on DeepSeek, `0.363` vs `0.509` also changed thinking settings. That finding directly motivated **Admission Control** and our **non-coercive strong-model policy** (presenting verbatim quotes + boundaries so strong models and users choose whether to cite).
   - The package replay validates traversal, quote gating and retrieval with synthetic postmortems. A blind reviewer comparison on independent material is needed to measure additional useful checks over a checklist and text-search baseline.
