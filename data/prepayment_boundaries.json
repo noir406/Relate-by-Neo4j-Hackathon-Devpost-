@@ -1,0 +1,57 @@
+[
+  {
+    "id": "retained",
+    "title": "原收款主体仍负责退款",
+    "excerpt": "款进供应商账户，供应商同时负责供货和返还未交付部分的预付款。",
+    "check": "核对退款期限、适用的未交付金额及币种。",
+    "relation": "rebuts_split",
+    "contrasts": [
+      "transferred",
+      "agency"
+    ]
+  },
+  {
+    "id": "agency",
+    "title": "第三方明确代收",
+    "excerpt": "采购款经平台代收，合同仍明确供应商是交付和退款的义务主体。",
+    "check": "核对代收授权、资金归属、退款义务人及代收终止后的付款安排。",
+    "relation": "collection_boundary",
+    "contrasts": [
+      "transferred",
+      "retained"
+    ]
+  },
+  {
+    "id": "transferred",
+    "title": "收款与退款责任明确分离",
+    "excerpt": "集团收取该笔预付款，合同把退款义务单独分给项目公司。",
+    "check": "核对对收款方的直接追索安排，以及退款义务主体的履约能力。",
+    "relation": "supports_split",
+    "contrasts": [
+      "retained",
+      "agency",
+      "backstopped"
+    ]
+  },
+  {
+    "id": "backstopped",
+    "title": "有明确指向该笔款项的兜底",
+    "excerpt": "供应商负责交付与退款，银行出具涵盖该笔预付款的返还保函。",
+    "check": "核对保函原件、受益人、覆盖额、索赔触发条件和有效期。",
+    "relation": "mitigates_split",
+    "contrasts": [
+      "transferred"
+    ]
+  },
+  {
+    "id": "insufficient",
+    "title": "义务主体或证据缺失",
+    "excerpt": "材料只写了付款账户，交付或退款主体仍待附件明确。",
+    "check": "把付款账户、合同主体、退款条款与保障附件逐项核对。",
+    "relation": "needs_evidence",
+    "contrasts": [
+      "retained",
+      "transferred"
+    ]
+  }
+]
