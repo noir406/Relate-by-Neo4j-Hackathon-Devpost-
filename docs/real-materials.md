@@ -49,6 +49,12 @@
 3. 对关键页渲染 PNG（150–160 dpi）逐页对照。Gansu 的 OCR 文本层本身有缺字（如「30???货」），manifest 中 `check: image` 的条目是对照页面图像人工转录，其余 `check: text` 条目与文本层逐字一致。
 4. `tests/test_real_materials.py` 会断言：文本层引用必须逐字出现在 fixture 中；页面图核对条目单独标注。
 
+## 英文公开开发集
+
+`data/real_cases/manifest.json` 增加三个英文节选，记录官方来源、原始文本与节选的 SHA-256、条款号和逐字引文。两个 FAR 条款共用一个监管来源，均缺交付主体，评测要求退款与保障有据可查并追问谁负责交付。基本条款有受限专户和政府留置权，Alternate V 仅依据政府优先留置权。[Acquisition.gov · FAR 52.232-12](https://www.acquisition.gov/far/52.232-12)
+
+SEC 节选覆盖已付款货物被有效拒收后的退款、抵扣或换货选项，结论限于 §7.6 的付款与救济情形。§8.5(b) 还允许当地关联方收款。原文来自公开 SEC 附件，文本底本来自 CUAD v1（CC BY 4.0）。[SEC EDGAR · EX-10.1](https://www.sec.gov/Archives/edgar/data/1358403/000135840319000058/exhibit101-supplyagreement.htm) [CUAD v1](https://doi.org/10.5281/zenodo.4595826)
+
 ## 评测
 
 ```powershell
@@ -58,12 +64,11 @@ python -X utf8 -B eval_real_cases.py
 python -X utf8 -B eval_real_cases.py --env-file .env --no-cache
 ```
 
-每份合同检查 9 项：assessment、payment、delivery、refund、backstop 状态、引用逐字、Relate 边、追问、以及「backstop 不得由履约保证金条款支撑」。
+每条材料检查 9 项：assessment、payment、delivery、refund、backstop 状态、引用逐字、Relate 边、对应缺项追问、以及「backstop 不得由履约保证金条款支撑」。在线评测移除无关的联络信息与银行账号，返回的证据仍须能回指原始材料。
 
-当前结果（2026-12-05，Python 3.11.5、Relate 1.5.0）：
+2026-12-05 实跑离线和 DeepSeek Flash 均通过 6/6 条材料、54/54 个检查项。英文三条中有 9 个能填实的字段，Flash 直接提供 7 个有效引证，Alternate V 与 SEC 节选的收款主体由离线规则补齐。合成评测两种模式均通过 18/18 条，换词和反事实分别为 6/6 对。
 
-- 离线：`3/3` 合同通过，`27/27` 检查项。
-- DeepSeek Flash：`3/3` 合同通过，`27/27` 检查项。
+`eval_flat_baseline.py` 的关键词基线在这 6 条公开材料上误报 3 条、漏报 0 条，完整工作流误报和漏报均为 0。二元反事实对分别通过 0/5 和 5/5。比较覆盖抽取、规则分类和图谱输出构成的完整工作流，单独衡量图谱贡献需要另做消融。
 
 ## 第三方代收 / 责任外移：真实支持材料（未进自动评测）
 
@@ -100,6 +105,6 @@ python -X utf8 -B eval_real_cases.py --env-file .env --no-cache
 - **Fujian**：合同 PDF 首页「签订时间」是系统占位符 `signTimePostilSign`，签约日期以合同公告（2026-12-02）为准；公告正文页为 JS 渲染，公告信息读自公开镜像页。
 - **Hunan**：合同公告页只提供合同**预览**正文，附件《医疗设备政府采购合同附件》经接口返回 HTTP 500 未取得，验收/违约/退款细节无法逐字核对；该件只证明付款与保函安排。
 - **评测覆盖与真实支持材料**：
-  - 自动评测（`eval_real_cases.py`）目前覆盖 3 份已签合同，覆盖 `insufficient` / `backstopped` 两类结论与两个混淆陷阱。
+  - 自动评测（`eval_real_cases.py`）目前覆盖三份中文采购合同、两条 FAR 标准条款和一份 SEC 商业合同节选，涵盖 `insufficient`、`backstopped` 和 `retained`。均为公开开发资料，独立留出材料由监工另行验收。
   - 第三方代收（`agency`）与责任外移（`transferred`）已取得 6 条真实公开支持材料（见上节与 `supporting.json`），但它们是判决/仲裁/三方合同结构，不是可单独喂给合同事实抽取器的合同正文，暂不进入自动评测；这两族的合同级自动评测仍用 `synthetic` 样本。
   - 若要把判决类材料纳入自动评测，下一步应把「判决书引用的合同条款 + 法院查明」整理成带引文的 fixture（`quote` 必须回指判决原文），再接入评测；在此之前不把判决全文直接当合同文本。

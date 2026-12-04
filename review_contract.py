@@ -13,7 +13,7 @@ from structmem.prepayment import review_prepayment
 
 
 EN_CASES = {
-    "retained": ("The payee also owes the refund", "The supplier receives payment and must refund the undelivered portion.", "Check the refund deadline, amount and currency."),
+    "retained": ("The payee also owes the refund", "The cited clauses name the same party as payee and refund obligor.", "Check the refund trigger, available remedies, deadline, amount and currency."),
     "agency": ("Collection through an agent", "A platform collects on behalf of the supplier, which still owes delivery and any refund.", "Verify the collection authorization and who must refund the advance."),
     "transferred": ("Payment and refund obligations are split", "A group collects the advance while its project company alone owes a refund.", "Check direct recourse against the payee and the refund obligor's ability to pay."),
     "backstopped": ("A backstop is stated for the advance", "The supplier owes delivery and refunds, and a bank guarantee covers the advance.", "Check the original guarantee, beneficiary, amount, trigger and expiry."),
@@ -23,7 +23,7 @@ EN_QUESTIONS = {
     "payment": "What is the account holder's name, and for whom does it collect?",
     "delivery": "Who is responsible for delivery?",
     "refund": "Who must return this advance after non-delivery or termination?",
-    "backstop": "Is this advance covered by a refund guarantee or escrow?",
+    "backstop": "Does a guarantee, escrow, lien or controlled account protect recovery of this payment?",
 }
 
 

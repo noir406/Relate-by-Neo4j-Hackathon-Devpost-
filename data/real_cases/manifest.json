@@ -1,7 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "generated_at": "2026-12-05",
-  "purpose": "为预付款核查（B37a）评测提供可复核的真实公开合同材料；每条都记录公告/附件 URL、页级证据与文本提取说明。",
+  "purpose": "B37a 预付款核查的公开材料开发评测，含中文签署合同、FAR 标准条款及 SEC 商业供货合同节选。",
   "honesty_note": "此前对话线索中的备案合同号 2024HTBA05289 / 2023HTBA00140 经公开检索未能定位到可打开的公告或合同附件，因此未收录、也不作为证据。本清单只登记本轮实际取得并可复核的材料；缺失的族（真实第三方代收、真实退款责任外移）继续使用 synthetic 样本，见 docs/real-materials.md 的待补项。",
   "cases": [
     {
@@ -9,6 +9,7 @@
       "title": "庆阳市人民医院彩超等医疗设备采购项目（2包）政府采购合同",
       "material_type": "signed_contract_pdf",
       "source": "public",
+      "evaluation_split": "public_dev",
       "contract_no": "QYZC2025-0438-02",
       "parties": {
         "buyer": "庆阳市人民医院",
@@ -112,6 +113,7 @@
       "title": "福建理工大学城环学院水环境监测与治理技术综合实训平台采购项目政府采购合同",
       "material_type": "contract_pdf_from_contract_announcement",
       "source": "public",
+      "evaluation_split": "public_dev",
       "contract_no": "[350001]FJXFZB[GK]2026017",
       "parties": {
         "buyer": "福建理工大学",
@@ -189,6 +191,7 @@
       "title": "长沙市中心医院神经外科导航系统采购合同公告（合同预览）",
       "material_type": "official_contract_announcement_preview",
       "source": "public",
+      "evaluation_split": "public_dev",
       "contract_no": "CSCG-GK-202211210063-1",
       "parties": {
         "buyer": "长沙市中心医院",
@@ -255,6 +258,171 @@
         }
       ],
       "limitations": "合同附件未取得，验收/违约/退款细节无法逐字核对；该件只能证明公告预览正文中的付款与保函安排。"
+    },
+    {
+      "id": "en-far-basic",
+      "title": "48 CFR § 52.232-12 Advance Payments (Basic Clause, MAY 2001)",
+      "material_type": "public_regulatory_clause",
+      "source": "public",
+      "evaluation_split": "public_dev",
+      "contract_no": "FAR 52.232-12 (basic)",
+      "provenance": {
+        "site": "Acquisition.gov (FAR); Cornell LII text mirror",
+        "document_url": "https://www.acquisition.gov/far/52.232-12",
+        "text_file": "data/real_cases/en-far-basic.txt",
+        "source_text_sha256": "1b094a33aba477766a38e0a19e2a33927771a06aa6ef8e3dfa61ae4490b7300e",
+        "text_sha256": "aa987180a32b7b07230d832ca0a26b9377ac82b18dc8e6ff87c2c8b7346860bf",
+        "text_extraction": "Public development excerpt; blank lines separate non-contiguous selections. See clause references.",
+        "text_mirror_url": "https://www.law.cornell.edu/cfr/text/48/52.232-12"
+      },
+      "expected": {
+        "assessment": "insufficient",
+        "payment": "the Contractor",
+        "delivery": "",
+        "refund": "the Contractor",
+        "backstop_state": "covered"
+      },
+      "why_this_material": [
+        "Selected FAR paragraphs (a)–(e), (h), and the immediate repayment remedy. These are regulatory standard clauses, with no transaction-level delivery evidence."
+      ],
+      "evidence": [
+        {
+          "fact": "payment",
+          "clause": "(b)",
+          "page": "(b)",
+          "quote": "check payable to the Contractor",
+          "check": "text"
+        },
+        {
+          "fact": "refund",
+          "clause": "(d)",
+          "page": "(d)",
+          "quote": "the Contractor shall repay to the Government any part of unliquidated advance payments",
+          "check": "text"
+        },
+        {
+          "fact": "backstop",
+          "clause": "(b)",
+          "page": "(b)",
+          "quote": "None of the funds in the special account shall be mingled",
+          "check": "text"
+        },
+        {
+          "fact": "backstop",
+          "clause": "(h)",
+          "page": "(h)",
+          "quote": "The Government lien shall secure the repayment of any advance payments",
+          "check": "text"
+        }
+      ]
+    },
+    {
+      "id": "en-far-alternate-v",
+      "title": "48 CFR § 52.232-12 Alternate V — Advance Payments Without Special Account",
+      "material_type": "public_regulatory_clause",
+      "source": "public",
+      "evaluation_split": "public_dev",
+      "contract_no": "FAR 52.232-12 Alternate V",
+      "provenance": {
+        "site": "Acquisition.gov (FAR); Cornell LII text mirror",
+        "document_url": "https://www.acquisition.gov/far/52.232-12",
+        "text_file": "data/real_cases/en-far-alternate-v.txt",
+        "source_text_sha256": "1b094a33aba477766a38e0a19e2a33927771a06aa6ef8e3dfa61ae4490b7300e",
+        "text_sha256": "2d26eab485839c5ccc6ff483f48859064c525ad4a20df06f9ea98a402e9f339a",
+        "text_extraction": "Public development excerpt; blank lines separate non-contiguous selections. See clause references.",
+        "text_mirror_url": "https://www.law.cornell.edu/cfr/text/48/52.232-12"
+      },
+      "expected": {
+        "assessment": "insufficient",
+        "payment": "the Contractor",
+        "delivery": "",
+        "refund": "the Contractor",
+        "backstop_state": "covered"
+      },
+      "why_this_material": [
+        "Selected Alternate V paragraphs (a)–(f)(1). The paramount Government lien protects advance repayment. This alternate contains no controlled special account or delivery clause."
+      ],
+      "evidence": [
+        {
+          "fact": "payment",
+          "clause": "(d)",
+          "page": "(d)",
+          "quote": "further payments to the Contractor",
+          "check": "text"
+        },
+        {
+          "fact": "refund",
+          "clause": "(c)",
+          "page": "(c)",
+          "quote": "the Contractor shall repay to the Government any part of unliquidated advance payments",
+          "check": "text"
+        },
+        {
+          "fact": "backstop",
+          "clause": "(f)(1)",
+          "page": "(f)(1)",
+          "quote": "by a lien in favor of the Government, paramount to all other liens",
+          "check": "text"
+        }
+      ]
+    },
+    {
+      "id": "en-sec-miltenyi-bellicum",
+      "title": "Miltenyi Biotec – Bellicum Pharmaceuticals Supply Agreement (SEC 10-Q EX-10.1, 2019-05-07)",
+      "material_type": "signed_contract_excerpt",
+      "source": "public",
+      "evaluation_split": "public_dev",
+      "contract_no": "SEC 0001358403-19-000058 EX-10.1",
+      "provenance": {
+        "site": "SEC EDGAR; CUAD v1 text",
+        "document_url": "https://www.sec.gov/Archives/edgar/data/1358403/000135840319000058/exhibit101-supplyagreement.htm",
+        "text_file": "data/real_cases/en-sec-miltenyi-bellicum.txt",
+        "source_text_sha256": "fc16b1c47db13bf1373243b5b45fe41b87b9dcc850b2593c24b3879a40545645",
+        "text_sha256": "5acc0143ffc48cbe6145b8e8b60fc6dbd2902334206184686cc51e6e3986c7c4",
+        "text_extraction": "Public development excerpt; blank lines separate non-contiguous selections. See clause references.",
+        "dataset_url": "https://doi.org/10.5281/zenodo.4595826",
+        "dataset_license": "CC BY 4.0"
+      },
+      "expected": {
+        "assessment": "retained",
+        "payment": "Miltenyi Biotec GmbH",
+        "delivery": "Miltenyi Biotec GmbH",
+        "refund": "Miltenyi Biotec GmbH",
+        "backstop_state": "missing"
+      },
+      "why_this_material": [
+        "Execution copy. Selected preamble, §3.1(a) and §7.6. The payee and conditional refund apply to the rejected-shipment scenario. This is a Product Price remedy with a replacement option, not a general prepayment or whole-agreement payee claim. §8.5(b) also permits local affiliate payment routes outside the excerpt."
+      ],
+      "evidence": [
+        {
+          "fact": "payment",
+          "clause": "§7.6",
+          "page": "§7.6",
+          "quote": "paid Miltenyi for a replacement shipment",
+          "check": "text"
+        },
+        {
+          "fact": "delivery",
+          "clause": "§3.1(a)",
+          "page": "§3.1(a)",
+          "quote": "Miltenyi shall manufacture or have manufactured",
+          "check": "text"
+        },
+        {
+          "fact": "refund",
+          "clause": "§7.6",
+          "page": "§7.6",
+          "quote": "a refund or credit equal to the Product Price paid",
+          "check": "text"
+        },
+        {
+          "fact": "refund",
+          "clause": "§7.6",
+          "page": "§7.6",
+          "quote": "Miltenyi's sole obligation",
+          "check": "text"
+        }
+      ]
     }
   ]
 }
