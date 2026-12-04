@@ -38,7 +38,7 @@ class StructMemService:
                 routed = route_candidate_mechanism(self.store, hint_text, llm=self.llm)
                 if routed.get("mechanism_id"):
                     data["mechanism_id"] = routed["mechanism_id"]
-        return admit_memory(self.store, data)
+        return admit_memory(self.store, data, llm=self.llm)
 
     def search(
         self,

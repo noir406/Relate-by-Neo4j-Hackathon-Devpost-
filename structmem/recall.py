@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Cross-industry structural recall + directional CONFUSABLE_WITH comparison + tiered model packaging."""
+"""Box R + L + P -> F/S: Event fact extraction, candidate mechanisms, EVOLVES_TO trigger checking,
+directional CONFUSABLE_WITH comparison, and tiered fast/strong context packaging.
+"""
 from __future__ import annotations
 
 import re
@@ -11,7 +13,6 @@ from .store import RelateMemoryStore
 from .verify import verify_b75
 
 
-# Fixed deterministic router hints for zero-key offline replay (always runs against real Relate .rl)
 OFFLINE_ROUTER_RULES: list[tuple[str, list[str]]] = [
     (
         "B37a",
@@ -66,23 +67,71 @@ OFFLINE_ROUTER_RULES: list[tuple[str, list[str]]] = [
 
 
 def _extract_focus_segment(query: str) -> str:
-    """When multi-turn context is provided, isolate the final active event while keeping full query for inspection."""
     for marker in ("Turn 3", "第三跳", "New Proposal:", "New Contract:", "新方案：", "新合同："):
         if marker in query:
-            return query.split(marker)[-1]
-    return query
+            return query.split(marker)[-1].strip()
+    return (query or "").strip()
 
 
-def route_candidate_mechanism(
+def extract_event_facts(query: str, llm: OpenAICompatClient | None = None) -> dict[str, Any]:
+    """Box R (Part 1): Extract structured facts from the active incoming proposal/event."""
+    focus = _extract_focus_segment(query)
+    low = focus.lower()
+
+    if llm and llm.enabled:
+        try:
+            sys_prompt = (
+                "Extract ONLY explicit factual cues from the incoming event/proposal. Do NOT invent missing facts.\n"
+                'Return ONLY JSON: {"active_summary":"","cash_or_benefit_holder":"","loss_or_liability_bearer":"","scale_or_risk_change":"","missing_or_unclear":[]}'
+            )
+            txt, dt, cached = llm.chat(
+                [{"role": "system", "content": sys_prompt}, {"role": "user", "content": focus}],
+                model=llm.fast_model,
+                temp=0.0,
+            )
+            obj = extract_json_object(txt)
+            if obj:
+                obj["method"] = "llm_cached" if cached else "llm_extract"
+                obj["latency_sec"] = dt
+                return obj
+        except Exception:
+            pass
+
+    # Deterministic extractive fact summary (works offline & zero-key)
+    benefit_cues = [w for w in ("parent", "offshore parent", "holding", "margin", "upfront", "母公司", "分红", "预付") if w in low]
+    liability_cues = [w for w in ("subsidiary", "shell", "factory", "factories", "supplier", "refund", "penalty", "liability", "空壳", "代工厂", "退款", "违约") if w in low]
+    scale_change = "unchanged" if any(w in low for w in ("unchanged", "same volume", "未扩张", "不变")) else (
+        "expanded" if any(w in low for w in ("expanded leverage", "more reckless", "加杠杆", "扩张")) else "unspecified"
+    )
+    missing_or_unclear: list[str] = []
+    if not any(w in low for w in ("escrow", "guarantee", "joint", "担保", "托管")):
+        missing_or_unclear.append("No mention of parent joint guarantee or third-party escrow protection.")
+    if scale_change == "unspecified":
+        missing_or_unclear.append("Unclear whether operational scale/risk exposure changed.")
+
+    return {
+        "active_summary": focus[:240],
+        "benefit_holder_cues": benefit_cues,
+        "liability_bearer_cues": liability_cues,
+        "scale_or_risk_change": scale_change,
+        "missing_or_unclear": missing_or_unclear,
+        "method": "deterministic_offline",
+    }
+
+
+def propose_candidate_mechanisms(
     store: RelateMemoryStore,
     query: str,
     explicit_mechanism_id: str | None = None,
     llm: OpenAICompatClient | None = None,
+    top_k: int = 2,
 ) -> dict[str, Any]:
+    """Box R (Part 2): Propose ranked candidate mechanisms (or empty list when out-of-graph)."""
     t0 = time.time()
     if explicit_mechanism_id and store.get_mechanism(explicit_mechanism_id):
         return {
             "mechanism_id": explicit_mechanism_id,
+            "candidates": [{"mechanism_id": explicit_mechanism_id, "score": 1.0, "reason": "Explicit caller override."}],
             "method": "explicit",
             "reason": "Caller supplied explicit mechanism_id.",
             "latency_sec": 0.0,
@@ -90,14 +139,12 @@ def route_candidate_mechanism(
 
     mechanisms = store.list_mechanisms()
 
-    # Optional BYOK LLM routing: sends ONLY the minimal text required for this step
     if llm and llm.enabled:
         try:
             catalog = "\n".join(f"{m['id']} ({m['name']}): {m['summary']}" for m in mechanisms)
             sys_prompt = (
-                "Map the final active event to the single best mechanism_id from the list below, "
-                "or return 'OUT_OF_GRAPH' if none fits.\n"
-                'Output ONLY JSON: {"mechanism_id":"Bxx or OUT_OF_GRAPH","reason":"<=25 words"}\n\n'
+                "Propose up to 2 candidate mechanism_ids for the final active event, or return empty list if OUT_OF_GRAPH.\n"
+                'Output ONLY JSON: {"candidates":[{"mechanism_id":"Bxx","score":0.9,"reason":"<=20 words"}]}\n\n'
                 + catalog
             )
             usr_prompt = f"<event>\n{query}\n</event>\nReturn ONLY JSON."
@@ -107,46 +154,153 @@ def route_candidate_mechanism(
                 temp=0.1,
             )
             obj = extract_json_object(txt)
-            mid = str(obj.get("mechanism_id") or "").strip()
-            if mid == "OUT_OF_GRAPH":
+            raw_cands = obj.get("candidates") or []
+            valid = []
+            for c in raw_cands:
+                if not isinstance(c, dict):
+                    continue
+                mid = str(c.get("mechanism_id") or "").strip()
+                if mid and store.get_mechanism(mid):
+                    valid.append({
+                        "mechanism_id": mid,
+                        "score": float(c.get("score", 0.5)),
+                        "reason": str(c.get("reason") or "").strip(),
+                    })
+            if valid:
                 return {
-                    "mechanism_id": None,
+                    "mechanism_id": valid[0]["mechanism_id"],
+                    "candidates": valid[:top_k],
                     "method": "llm_cached" if cached else "llm_fast_router",
-                    "reason": str(obj.get("reason") or "Event lies outside current seed mechanisms."),
+                    "reason": valid[0]["reason"],
                     "latency_sec": dt,
                 }
-            if mid and store.get_mechanism(mid):
+            if "candidates" in obj:
                 return {
-                    "mechanism_id": mid,
+                    "mechanism_id": None,
+                    "candidates": [],
                     "method": "llm_cached" if cached else "llm_fast_router",
-                    "reason": str(obj.get("reason") or "").strip(),
+                    "reason": "Event lies outside current seed mechanisms.",
                     "latency_sec": dt,
                 }
         except Exception:
             pass
 
-    # Deterministic offline router on focus segment (reproducible with zero API key)
     focus = _extract_focus_segment(query).lower()
-    best_id, best_hits = None, 0
+    scored: list[tuple[int, str, list[str]]] = []
     for mid, kws in OFFLINE_ROUTER_RULES:
-        hits = sum(1 for kw in kws if kw.lower() in focus)
-        if hits > best_hits:
-            best_id, best_hits = mid, hits
+        matched = [kw for kw in kws if kw.lower() in focus]
+        if matched:
+            scored.append((len(matched), mid, matched))
+    scored.sort(key=lambda x: x[0], reverse=True)
 
-    if not best_id:
+    cands = [
+        {"mechanism_id": mid, "score": round(min(1.0, cnt / 3.0), 2), "reason": f"Matched cues: {matched[:4]}"}
+        for cnt, mid, matched in scored[:top_k]
+    ]
+    if not cands:
         tokens = set(re.findall(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2}", focus))
+        lex_hits = []
         for m in mechanisms:
             blob = f"{m['name']} {m['summary']}".lower()
-            hits = sum(1 for tok in tokens if tok in blob)
-            if hits > best_hits:
-                best_id, best_hits = m["id"], hits
+            ov = [tok for tok in tokens if tok in blob]
+            if len(ov) >= 2:
+                lex_hits.append((len(ov), m["id"], ov))
+        lex_hits.sort(key=lambda x: x[0], reverse=True)
+        cands = [
+            {"mechanism_id": mid, "score": round(min(0.8, cnt / 4.0), 2), "reason": f"Lexical overlap: {ov[:4]}"}
+            for cnt, mid, ov in lex_hits[:top_k]
+        ]
 
+    top_id = cands[0]["mechanism_id"] if cands else None
     return {
-        "mechanism_id": best_id,
+        "mechanism_id": top_id,
+        "candidates": cands,
         "method": "deterministic_offline",
-        "reason": f"Matched {best_hits} structural cue(s) in active event." if best_id else "No mechanism matched; out-of-graph answer allowed.",
+        "reason": cands[0]["reason"] if cands else "No mechanism matched; out-of-graph answer allowed.",
         "latency_sec": round(time.time() - t0, 4),
     }
+
+
+def _check_evolves_triggers(evolves_edges: list[dict[str, Any]], query_focus: str) -> list[dict[str, Any]]:
+    """Box L: Actively check each directed EVOLVES_TO edge's trigger against the incoming event text."""
+    focus_tokens = set(re.findall(r"[a-z0-9_]{4,}|[\u4e00-\u9fff]{2}", (query_focus or "").lower()))
+    stop = {"that", "this", "with", "from", "into", "their", "while", "when", "during", "after", "which"}
+    focus_tokens -= stop
+
+    checked = []
+    for e in evolves_edges:
+        trig_tokens = set(re.findall(r"[a-z0-9_]{4,}|[\u4e00-\u9fff]{2}", (e.get("trigger") or "").lower())) - stop
+        overlap = sorted(focus_tokens & trig_tokens)
+        status = "matched" if len(overlap) >= 2 else "unverified_check_needed"
+        item = dict(e)
+        item["trigger_status"] = status
+        item["matched_cues"] = overlap[:6]
+        item["check_question"] = (
+            f"Trigger evidence found ({', '.join(overlap[:4])}); verify risk of evolving to {e['to_id']} ({e['to_name']})."
+            if status == "matched"
+            else f"Unverified evolution trigger toward {e['to_id']} ({e['to_name']}): check whether '{e['trigger']}' applies."
+        )
+        checked.append(item)
+    return checked
+
+
+def build_assembled_context(result: dict[str, Any], target_tier: str) -> str:
+    """Box P -> F / S: Build ready-to-inject context packet differentiated for fast vs strong models."""
+    mech = result.get("mechanism")
+    mems = result.get("recalled_memories") or []
+    cps = result.get("confusable_comparisons") or []
+    hops = result.get("conditional_next_steps") or []
+    qs = result.get("missing_evidence_questions") or []
+    ver = result.get("numerical_verification")
+
+    lines: list[str] = []
+    if target_tier == "fast":
+        lines.append("[MODE: FAST_MODEL_DIRECT_ANCHOR]")
+        lines.append("Use the verified past postmortem quote, boundary checks, and numerical result directly in your decision.")
+    else:
+        lines.append("[MODE: STRONG_MODEL_EVIDENCE_ONLY]")
+        lines.append(
+            "Below are retrieved past postmortem quotes and boundary checks from the user's Relate graph. "
+            "Evaluate independently whether they fit the new proposal; you may reject them or propose a grounded out-of-graph conclusion."
+        )
+
+    if mech:
+        lines.append(f"\nCandidate Mechanism: {mech['id']} — {mech['name']}\nSummary: {mech['summary']}")
+    if mems:
+        lines.append("\nRecalled Past Postmortems (Verbatim):")
+        for m in mems[:3]:
+            lines.append(f"- [{m['id']} | {m['source']}] {m['title']}")
+            lines.append(f"  Quote: {m['raw_text']}")
+            if m.get("changed_clause"):
+                lines.append(f"  Changed Clause: {m['changed_clause']}")
+    if cps:
+        lines.append("\nConfusable Mechanism Boundary Checks:")
+        for c in cps:
+            lines.append(f"- vs {c['confusable_id']} ({c['confusable_name']}): {c['separator_question']}")
+    if hops:
+        lines.append("\nDirected Conditional Next Steps (EVOLVES_TO):")
+        for h in hops:
+            lines.append(f"- -> {h['to_id']} ({h['to_name']}, p={h['prob']}, trigger={h['trigger_status']}): {h['trigger']}")
+    if ver:
+        lines.append(
+            f"\nNumerical Rule Check ({ver['rule_id']} {ver.get('rule_version','')}): "
+            f"status={ver['status']} | {ver.get('reason','')} | lean_verified={ver.get('lean_verified', False)}"
+        )
+    if qs:
+        lines.append("\nMissing Evidence to Confirm with User:")
+        for q in qs[:6]:
+            lines.append(f"- {q}")
+
+    return "\n".join(lines)
+
+
+def route_candidate_mechanism(
+    store: RelateMemoryStore,
+    query: str,
+    explicit_mechanism_id: str | None = None,
+    llm: OpenAICompatClient | None = None,
+) -> dict[str, Any]:
+    return propose_candidate_mechanisms(store, query, explicit_mechanism_id=explicit_mechanism_id, llm=llm)
 
 
 def search_memory(
@@ -160,30 +314,34 @@ def search_memory(
     llm: OpenAICompatClient | None = None,
     run_lean: bool = True,
 ) -> dict[str, Any]:
-    """Search user's Relate .rl graph and return quote-backed past lessons, boundaries, and missing-evidence checks."""
-    route = route_candidate_mechanism(store, query, explicit_mechanism_id=mechanism_id, llm=llm)
+    """Full Q -> R -> L (+ V) -> P -> F/S search pipeline."""
+    event_facts = extract_event_facts(query, llm=llm)
+    route = propose_candidate_mechanisms(store, query, explicit_mechanism_id=mechanism_id, llm=llm)
     mid = route["mechanism_id"]
 
     if not mid:
-        return {
+        out = {
             "query": query,
+            "event_facts": event_facts,
             "route": route,
             "mechanism": None,
             "recalled_memories": [],
             "confusable_comparisons": [],
             "conditional_next_steps": [],
             "missing_evidence_questions": [
-                "No existing seed mechanism matched with confidence; proceed with direct fact analysis or save a new PendingCandidate."
+                "No existing seed mechanism matched with confidence; proceed with direct fact analysis or save a PendingCandidate."
             ],
             "numerical_verification": None,
             "target_tier": target_tier,
             "context_policy": "OUT_OF_GRAPH_ALLOWED: Do not force-fit this event into an unrelated seed mechanism.",
         }
+        out["assembled_context"] = build_assembled_context(out, target_tier)
+        return out
 
     ctx = store.query_mechanism_context(mid, max_next_hops=max_next_hops)
     mech = ctx["mechanism"]
+    checked_hops = _check_evolves_triggers(ctx["evolves_to"], _extract_focus_segment(query))
 
-    # Build explicit missing-evidence checklist for the user / downstream model
     questions: list[str] = []
     if mech:
         questions.extend(mech.get("required_evidence") or [])
@@ -192,9 +350,10 @@ def search_memory(
             questions.append(cp["separator_question"])
     for mem in ctx["memories"]:
         if mem.get("changed_clause"):
-            questions.append(f"Past lesson ({mem['id']}) added clause: {mem['changed_clause']} — Is this present in the new proposal?")
+            questions.append(
+                f"Past lesson ({mem['id']}) added clause: {mem['changed_clause']} — Is this present in the new proposal?"
+            )
 
-    # Optional B75 numerical verification if mechanism is B75 or axiom_inputs explicitly provided
     verification = None
     if mid == "B75" or axiom_inputs is not None:
         verification = verify_b75(
@@ -204,25 +363,25 @@ def search_memory(
             run_lean=run_lean,
         )
 
-    if target_tier == "fast":
-        context_policy = (
-            "FAST_MODEL_POLICY: May directly cite verified past memories and numerical verification outputs."
-        )
-    else:
-        context_policy = (
-            "STRONG_MODEL_POLICY: Receives original postmortem quotes, mechanism boundaries, and missing-evidence questions; "
-            "the model and user decide whether the past lesson applies and may choose an out-of-graph grounded explanation."
-        )
+    context_policy = (
+        "FAST_MODEL_POLICY: May directly cite verified past memories and numerical verification outputs."
+        if target_tier == "fast"
+        else "STRONG_MODEL_POLICY: Receives verbatim quotes, boundaries, and missing-evidence questions; "
+             "model and user decide whether the past lesson applies and may choose an out-of-graph explanation."
+    )
 
-    return {
+    out = {
         "query": query,
+        "event_facts": event_facts,
         "route": route,
         "mechanism": mech,
         "recalled_memories": ctx["memories"],
         "confusable_comparisons": ctx["confusable"],
-        "conditional_next_steps": ctx["evolves_to"],
+        "conditional_next_steps": checked_hops,
         "missing_evidence_questions": questions,
         "numerical_verification": verification,
         "target_tier": target_tier,
         "context_policy": context_policy,
     }
+    out["assembled_context"] = build_assembled_context(out, target_tier)
+    return out

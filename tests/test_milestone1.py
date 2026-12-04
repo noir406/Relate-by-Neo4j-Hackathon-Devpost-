@@ -157,6 +157,51 @@ class TestMilestone1Acceptance(unittest.TestCase):
             self.assertTrue(r_refuted["lean_verified"])
         svc.close()
 
+    def test_box_b_raw_text_auto_extraction_and_box_r_l_p_flow(self):
+        svc = StructMemService(db_path=self.user_a_db, user_id="user_a", include_synthetic_demo=False)
+
+        # Box B: Submit ONLY raw_text + source (no manual fact/trigger/outcome/clause fields!)
+        raw_only = {
+            "raw_text": (
+                "Postmortem (2024 Lease): We prepaid 12 months of rent to a sub-leasing operator. "
+                "Upfront cash was swept to the parent holding company while refund liability stayed in a shell LLC. "
+                "We lost 5 months of rent when the LLC defaulted. Afterward we added a mandatory rule: "
+                "require parent joint guarantee or third-party escrow whenever collection entity differs from refund entity."
+            ),
+            "source": "raw://session-auto-extract",
+        }
+        r_auto = svc.add(raw_only)
+        self.assertEqual(r_auto["status"], "stored")
+        self.assertEqual(r_auto["stored"]["mechanism_id"], "B37a")
+        self.assertEqual(r_auto["stored"]["raw_text"], raw_only["raw_text"])
+        self.assertTrue(r_auto["stored"]["changed_clause"])
+
+        # Incomplete raw paragraph missing consequence/rule -> honestly returns needs_info (zero fabrication!)
+        r_inc = svc.add({
+            "raw_text": "We met a vendor yesterday at the office lobby to chat about schedules.",
+            "source": "raw://incomplete",
+        })
+        self.assertEqual(r_inc["status"], "needs_info")
+        self.assertGreaterEqual(len(r_inc["missing_fields"]), 2)
+
+        # Box R + L + P -> F/S: search returns event_facts, candidate_mechanisms, EVOLVES_TO trigger_status, and assembled_context
+        res_fast = svc.search(
+            "New Proposal: Parent spins up local subsidiaries to separate upfront collection from refund claims.",
+            target_tier="fast",
+        )
+        res_strong = svc.search(
+            "New Proposal: Parent spins up local subsidiaries to separate upfront collection from refund claims.",
+            target_tier="strong",
+        )
+        self.assertIn("benefit_holder_cues", res_fast["event_facts"])
+        self.assertGreaterEqual(len(res_fast["route"]["candidates"]), 1)
+        # EVOLVES_TO B37a -> B17b trigger mentions local subsidiaries / upfront collection / refund claims -> matched!
+        b17b_hop = [h for h in res_fast["conditional_next_steps"] if h["to_id"] == "B17b"][0]
+        self.assertEqual(b17b_hop["trigger_status"], "matched")
+        self.assertIn("FAST_MODEL_DIRECT_ANCHOR", res_fast["assembled_context"])
+        self.assertIn("STRONG_MODEL_EVIDENCE_ONLY", res_strong["assembled_context"])
+        svc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

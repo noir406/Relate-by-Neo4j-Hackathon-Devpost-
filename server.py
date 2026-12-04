@@ -39,23 +39,26 @@ HTML_UI = """<!doctype html>
   <div class="grid">
     <div class="card">
       <h3>1. Record a Postmortem (<code>POST /add</code>)</h3>
-      <label>Title</label>
-      <input id="title" value="2025 SaaS Channel Reseller Chargeback Postmortem" />
-      <label>Original Quote / Raw Text (preserved verbatim)</label>
-      <textarea id="raw" rows="3">Our reseller swept upfront annual fees into its parent holding account while leaving 100% of SLA refund liabilities in a small local subsidiary. We lost $18k when the subsidiary wound down and changed our template to require parent joint guarantee.</textarea>
+      <label>Original Quote / Raw Text (paste raw paragraph alone — Box B auto-extracts structured fields)</label>
+      <textarea id="raw" rows="4">Postmortem (2025 Channel Review): Our reseller swept upfront annual fees into its parent holding account while leaving 100% of SLA refund liabilities in a small local subsidiary. We lost $18k when the subsidiary wound down. Afterward we added a mandatory rule: require parent joint guarantee or third-party escrow whenever collection entity differs from refund entity.</textarea>
       <label>Source / Provenance</label>
       <input id="src" value="review://2025-q2-channel-postmortem" />
-      <label>Concrete Fact (who collected cash vs who absorbed loss)</label>
-      <input id="fact" value="Reseller parent kept upfront annual fees while subsidiary absorbed 100% of SLA refunds." />
-      <label>Trigger Condition / Boundary</label>
-      <input id="trig" value="Upfront payment entity differs from refund/liability entity with unchanged operating scale." />
-      <label>Outcome or Verdict</label>
-      <input id="out" value="Lost $18k on subsidiary default; do not sign without parent refund guarantee." />
-      <label>Changed Clause</label>
-      <input id="clause" value="Require joint-and-several parent refund guarantee or third-party escrow." />
-      <label>Mechanism ID (optional, auto-routed if empty)</label>
-      <input id="mid" value="B37a" />
-      <button onclick="runAdd()">Submit to Admission Gate</button>
+      <details style="margin:6px 0 10px;">
+        <summary style="cursor:pointer;color:#0f766e;font-size:13px;">Optional manual overrides (leave blank to test Box B auto-extraction)</summary>
+        <label>Title</label>
+        <input id="title" value="" placeholder="Auto-extracted from raw_text" />
+        <label>Concrete Fact</label>
+        <input id="fact" value="" placeholder="Auto-extracted from raw_text" />
+        <label>Trigger Condition / Boundary</label>
+        <input id="trig" value="" placeholder="Auto-extracted from raw_text" />
+        <label>Outcome or Verdict</label>
+        <input id="out" value="" placeholder="Auto-extracted from raw_text" />
+        <label>Changed Clause</label>
+        <input id="clause" value="" placeholder="Auto-extracted from raw_text" />
+        <label>Mechanism ID</label>
+        <input id="mid" value="" placeholder="Auto-routed (e.g. B37a)" />
+      </details>
+      <button onclick="runAdd()">Submit to Box B + Admission Gate</button>
       <pre id="addOut">Submit once -> 'stored'. Submit again -> 'duplicate' (same ID). Clear fields -> 'needs_info'.</pre>
     </div>
 
