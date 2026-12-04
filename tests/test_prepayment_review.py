@@ -54,7 +54,20 @@ class PrepaymentReviewTests(unittest.TestCase):
         llm.chat.return_value = (json.dumps({
             "payment": [], "delivery": [], "refund": [], "backstop": [{"value": "有担保", "quote": quote}],
         }, ensure_ascii=False), 0.1, False)
-        self.assertEqual(extract_facts(quote, llm)["backstop"]["state"], "covered")
+        fact = extract_facts(quote, llm)["backstop"]
+        self.assertEqual(fact["state"], "covered")
+        self.assertIn("deepseek", fact["sources"])
+
+    def test_explicit_clause_and_model_only_paraphrase_both_supply_evidence(self):
+        quote = "首期资金记进北辰公司往来账"
+        llm = Mock()
+        llm.chat.return_value = (json.dumps({
+            "payment": [{"value": "北辰公司", "quote": quote}], "delivery": [], "refund": [], "backstop": [],
+        }, ensure_ascii=False), 0.1, False)
+        facts = extract_facts(f"{quote}。交付方：北辰公司；退款方：北辰公司；兜底安排：无。", llm)
+        self.assertEqual(facts["payment"]["sources"], ["deepseek"])
+        self.assertEqual(facts["refund"]["sources"], ["pattern"])
+        self.assertEqual(facts["backstop"]["state"], "none")
 
     def test_named_party_and_its_contract_alias_are_the_same_entity(self):
         text = "乙方：北辰公司。\n收款方：乙方；交付方：乙方；退款方：北辰公司。"

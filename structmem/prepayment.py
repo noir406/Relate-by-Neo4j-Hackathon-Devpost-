@@ -101,25 +101,24 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
                         headings = "|".join(map(re.escape, FIELDS[field]))
                         value = re.sub(rf"^(?:{headings})\s*[:：]\s*", "", quote, flags=re.I)
                     if value and quote and quote in text and value in quote:
-                        found[field].append(_fact(field, value, quote))
-    else:
-        for clause in re.split(r"[;\n；。！？]+", text):
-            quote = clause.strip()
-            for field, labels in FIELDS.items():
-                pattern = "|".join(map(re.escape, labels))
-                label = re.search(rf"(?:{pattern})\s*[:：]\s*(.+)", quote, re.I)
-                if label:
-                    found[field].append(_fact(field, label[1].strip(), quote))
-                    continue
-                if field == "backstop":
-                    if _COVER.search(quote) or _NONE.search(quote):
-                        found[field].append(_fact(field, quote, quote))
-                    continue
-                for predicate in _PROSE[field]:
-                    match = re.search(predicate, quote)
-                    if match:
-                        found[field].append(_fact(field, match["party"], quote))
-                        break
+                        found[field].append(dict(_fact(field, value, quote), source="deepseek"))
+    for clause in re.split(r"[;\n；。！？]+", text):
+        quote = clause.strip()
+        for field, labels in FIELDS.items():
+            pattern = "|".join(map(re.escape, labels))
+            label = re.search(rf"(?:{pattern})\s*[:：]\s*(.+)", quote, re.I)
+            if label:
+                found[field].append(dict(_fact(field, label[1].strip(), quote), source="pattern"))
+                continue
+            if field == "backstop":
+                if _COVER.search(quote) or _NONE.search(quote):
+                    found[field].append(dict(_fact(field, quote, quote), source="pattern"))
+                continue
+            for predicate in _PROSE[field]:
+                match = re.search(predicate, quote)
+                if match:
+                    found[field].append(dict(_fact(field, match["party"], quote), source="pattern"))
+                    break
     aliases = {alias: name.strip() for alias, name in re.findall(
         r"(?:^|[；;\n])\s*([甲乙丙]方)\s*[:：]\s*([^\n；;。]+)", text,
     )}
@@ -137,6 +136,7 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
         }
         if len(signals) > 1:
             facts[field]["conflicting_quotes"] = list(dict.fromkeys(row["quote"] for row in known))
+        facts[field]["sources"] = sorted({row["source"] for row in (known or rows)})
     return facts
 
 

@@ -1,96 +1,85 @@
-"""Compare the contract workflow on synthetic groups with paired changes."""
+"""Score the prepayment workflow on paired synthetic contract variants."""
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import json
 from pathlib import Path
 import tempfile
 import time
 
+from review_contract import flash_client
 from structmem.api import StructMemService
-from structmem.llm_client import OpenAICompatClient, load_dotenv
+from structmem.prepayment import review_prepayment
 
 
-def run(cases: list[dict[str, str]], llm: OpenAICompatClient | None, pack: str | None = None) -> dict:
+def run(cases, llm):
     results = []
-    with tempfile.TemporaryDirectory(prefix="contract_review_") as folder:
-        options = {"mechanism_pack": pack} if pack else {}
-        service = StructMemService(str(Path(folder) / "review.rl"), include_synthetic_demo=True, llm=llm, run_lean=False, **options)
+    with tempfile.TemporaryDirectory(prefix="prepayment_eval_") as folder:
+        svc = StructMemService(str(Path(folder) / "review.rl"), mechanism_pack="project-decisions")
         try:
             for case in cases:
-                for variant in ("separated", "paraphrase", "retained", "unclear"):
-                    start = time.perf_counter()
-                    answer = service.search(case[variant])
-                    elapsed = (time.perf_counter() - start) * 1000
-                    review = answer.get("payment_liability_review") or {}
-                    retrieved = any(m["mechanism_id"] == "B37a" for m in answer["recalled_memories"])
-                    expected_recall = variant in ("separated", "paraphrase")
-                    expected_review = "separated" if expected_recall else variant
-                    questions = answer["missing_evidence_questions"]
-                    decision_ok = (
-                        retrieved == expected_recall
-                        and review.get("status") == expected_review
-                        and (variant != "unclear" or bool(review.get("question") in questions))
-                    ) if review else None
+                for variant in ("base", "paraphrase", "counterfactual"):
+                    began = time.perf_counter()
+                    expected = case["expected_counterfactual"] if variant == "counterfactual" else case["expected"]
+                    expected_facts = case["counterfactual_facts"] if variant == "counterfactual" else case["facts"]
+                    outcome = review_prepayment(svc.store, case[variant], llm)
+                    facts = outcome["facts"]
+                    observed = [facts[k]["value"] or None for k in ("payment", "delivery", "refund")] + [facts["backstop"]["state"]]
+                    fact_matches = sum(a == b for a, b in zip(observed, expected_facts))
+                    quoted = all(
+                        item["quote"] in case[variant] if item["quote"] else not item["value"]
+                        for item in facts.values()
+                    )
+                    graph_ok = outcome["match"]["edge"] == "REVIEWS_PREPAYMENT" and outcome["match"]["id"] == expected and bool(
+                        outcome["counterexamples"] and all(c["edge"] == "CONTRASTS_WITH" for c in outcome["counterexamples"])
+                    )
+                    question_ok = bool(outcome["questions"]) and (expected != "insufficient" or any("哪一主体必须返还" in q for q in outcome["questions"]))
                     results.append({
-                        "group": case["id"],
-                        "variant": variant,
-                        "expected_recall": expected_recall,
-                        "retrieved": retrieved,
-                        "expected_review": expected_review,
-                        "review": review,
-                        "decision_ok": decision_ok,
-                        "mechanism": answer["route"]["mechanism_id"],
-                        "extraction": answer["event_facts"]["method"],
-                        "questions": questions,
-                        "elapsed_ms": round(elapsed, 1),
+                        "family": case["family"], "variant": variant, "expected": expected, "actual": outcome["assessment"],
+                        "expected_facts": expected_facts, "actual_facts": observed, "fact_matches": fact_matches,
+                        "quote_ok": quoted, "graph_ok": graph_ok, "question_ok": question_ok,
+                        "model_evidence_fields": sum("deepseek" in field.get("sources", []) for field in facts.values()),
+                        "passed": outcome["assessment"] == expected and fact_matches == 4 and quoted and graph_ok and question_ok,
+                        "elapsed_ms": round((time.perf_counter() - began) * 1000, 1),
                     })
         finally:
-            service.close()
-    summaries: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-    for row in results:
-        summary = summaries[row["variant"]]
-        summary[0] += row["retrieved"] == row["expected_recall"]
-        summary[1] += row["decision_ok"] is True
-        summary[2] += 1
-        summary[3] += row["decision_ok"] is not None
+            svc.close()
+    groups = [results[i:i + 3] for i in range(0, len(results), 3)]
     return {
-        "groups": len(cases),
-        "mode": "live" if llm else "offline",
-        "summary": {
-            k: {"recall_behavior_correct": v[0], "decision_correct": v[1] if v[3] else None, "total": v[2]}
-            for k, v in summaries.items()
-        },
+        "source": "synthetic", "mode": "deepseek-flash" if llm else "offline",
+        "rows": len(results), "families": len(groups),
+        "passed": sum(r["passed"] for r in results),
+        "facts_correct": sum(r["fact_matches"] for r in results),
+        "facts_total": len(results) * 4,
+        "model_evidence_fields": sum(r["model_evidence_fields"] for r in results),
+        "paraphrase_pairs_passed": sum(a["passed"] and b["passed"] and a["actual"] == b["actual"] for a, b, _ in groups),
+        "counterfactual_pairs_passed": sum(a["passed"] and c["passed"] and a["actual"] != c["actual"] for a, _, c in groups),
         "results": results,
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--cases", type=Path, default=Path(__file__).with_name("data") / "contract_review_cases.json")
-    parser.add_argument("--env-file", type=Path, help="Enable live extraction using this environment file")
-    parser.add_argument("--pack", help="Test this package instead of the original public demo seed")
-    parser.add_argument("--limit", type=int, help="Evaluate only the first N groups")
-    parser.add_argument("--out", type=Path, help="Save all observations as JSON")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--env-file", type=Path, help="Use the configured DeepSeek Flash endpoint.")
+    parser.add_argument("--no-cache", action="store_true", help="Request fresh responses in DeepSeek mode.")
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    cases = json.loads(args.cases.read_text(encoding="utf-8"))
-    if args.limit is not None:
-        cases = cases[:args.limit]
-    llm = None
-    if args.env_file:
-        load_dotenv(str(args.env_file))
-        llm = OpenAICompatClient(cache_dir=".cache/contract_review", timeout_sec=18.0, disable_thinking=True)
-        if not llm.enabled:
-            parser.error("Live mode needs a configured model provider")
-    report = run(cases, llm, args.pack)
-    print(json.dumps({k: v for k, v in report.items() if k != "results"}, indent=2))
+    path = Path(__file__).resolve().parent / "data" / "contract_review_cases.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    llm = flash_client(args.env_file) if args.env_file else None
+    if llm and args.no_cache:
+        llm.cache_dir = None
+    report = run(cases, llm)
+    print(json.dumps({k: v for k, v in report.items() if k != "results"}, ensure_ascii=False))
     for row in report["results"]:
-        status = row["review"].get("status", "unavailable")
-        print(f"{row['group']:16} {row['variant']:12} {status:11} "
-              f"recall={row['retrieved']!s:5} extractor={row['extraction']} ms={row['elapsed_ms']}")
+        print(f"{row['family']} {row['variant']} {row['actual']} facts={row['fact_matches']}/4 "
+              f"quote={row['quote_ok']} graph={row['graph_ok']} questions={row['question_ok']} "
+              f"{'PASS' if row['passed'] else 'FAIL'}")
+        if not row["passed"]:
+            print(f"  expected={row['expected_facts']} observed={row['actual_facts']}")
     if args.out:
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    raise SystemExit(0 if report["passed"] == report["rows"] else 1)
 
 
 if __name__ == "__main__":

@@ -74,16 +74,18 @@ python server.py --port 8765 --demo-seed
 # Choose a JSON package explicitly for a custom store
 python server.py --pack project-decisions --db my_project.rl
 
-# 4. Compare payment/refund decisions on six synthetic scenario groups
-python eval_contract_review.py --pack project-decisions
-# Optional model-backed extraction against the same fixtures
-python eval_contract_review.py --pack project-decisions --env-file .env
+# 4. Record a prepayment review against the included synthetic contract
+python review_contract.py data/demo_prepayment.txt
+# Evaluate five scenario families with paraphrases and counterfactuals
+python eval_contract_review.py
+# Optional DeepSeek Flash extraction against the same fixtures
+python eval_contract_review.py --env-file .env --no-cache
 ```
 
 ### Optional BYOK LLM Configuration
 Copy `.env.example` to `.env` and set an OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). The provider receives the active proposal or postmortem text when it is used for extraction or routing. Offline mode uses package-defined routing groups with the same Relate store. It supports reproducible examples and may abstain when a free-form paraphrase lacks those cues.
 
-The payment/refund test covers wording changes, responsibility changes, and missing terms. It exercises one mechanism. The package replay uses the same submitted material to show how reviewer confirmations change the path and which memories are available.
+The prepayment CLI accepts UTF-8 contract text and shows the quoted payee, delivery party, refund obligor and refund backstop. It queries Relate for the B37a boundary case and its contrasting cases, then lists the next evidence checks. An explicitly missing role stays open. The included cases are synthetic. See the [prepayment evaluation](docs/prepayment-evaluation.md) for the commands and results.
 
 ### Directed checks in `POST /search`
 

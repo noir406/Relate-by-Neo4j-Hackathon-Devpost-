@@ -1,44 +1,107 @@
 [
   {
-    "id": "manufacturing",
-    "separated": "品牌母公司收取全年预付款。合同的退款和违约责任只落在没有资产的项目公司。",
-    "paraphrase": "钱先进品牌方总账，一旦供不上货，客户只能找一个账上没钱的项目主体拿回货款。",
-    "retained": "品牌母公司收取全年预付款，也承担全部退款和违约责任。项目公司只提供客服。",
-    "unclear": "品牌母公司收取全年预付款。合同提到了项目公司，退款安排尚未明确。"
+    "family": "同一主体",
+    "source": "synthetic",
+    "expected": "retained",
+    "expected_counterfactual": "transferred",
+    "facts": [
+      "北辰公司",
+      "北辰公司",
+      "北辰公司",
+      "none"
+    ],
+    "counterfactual_facts": [
+      "北辰公司",
+      "北辰公司",
+      "东江公司",
+      "none"
+    ],
+    "base": "收款账户户名：北辰公司；交付方：北辰公司；退款义务方：北辰公司；担保安排：无。",
+    "paraphrase": "预付款汇入北辰公司；供货由北辰公司负责；预付款由北辰公司全额返还；本合同无担保。",
+    "counterfactual": "收款账户户名：北辰公司；交付方：北辰公司；退款义务方：东江公司；担保安排：无。"
   },
   {
-    "id": "marketplace",
-    "separated": "The marketplace collects buyer deposits. Refund liability stays with the supplier.",
-    "paraphrase": "Deposits go to the marketplace. The supplier alone covers all refunds.",
-    "retained": "The marketplace collects buyer deposits. The marketplace remains liable for all refunds. The supplier ships products.",
-    "unclear": "The marketplace collects buyer deposits. The supplier ships products. The proposal leaves the refund obligor unspecified."
+    "family": "第三方代收",
+    "source": "synthetic",
+    "expected": "agency",
+    "expected_counterfactual": "transferred",
+    "facts": [
+      "联付公司",
+      "远洋公司",
+      "远洋公司",
+      "none"
+    ],
+    "counterfactual_facts": [
+      "联付公司",
+      "远洋公司",
+      "远洋公司",
+      "none"
+    ],
+    "base": "收款方：联付公司（代收，受远洋公司委托）；履约方：远洋公司；退款方：远洋公司；兜底安排：无。",
+    "paraphrase": "联付公司代收预付款；交付由远洋公司完成；预付款由远洋公司返还；本合同无担保。",
+    "counterfactual": "收款方：联付公司（款项归联付公司）；履约方：远洋公司；退款方：远洋公司；兜底安排：无。"
   },
   {
-    "id": "integration",
-    "separated": "平台收取预付款，实施服务商负责全额退款。服务商只拿安装费。",
-    "paraphrase": "首款先付给软件平台。实施服务商独自承担全部退款。",
-    "retained": "平台收取预付款，平台负责全额退款。实施服务商只拿安装费。",
-    "unclear": "平台收取预付款，实施服务商做集成。双方尚未确定是否由服务商退款。"
+    "family": "责任外移",
+    "source": "synthetic",
+    "expected": "transferred",
+    "expected_counterfactual": "retained",
+    "facts": [
+      "云岭集团",
+      "金河公司",
+      "金河公司",
+      "none"
+    ],
+    "counterfactual_facts": [
+      "云岭集团",
+      "金河公司",
+      "云岭集团",
+      "none"
+    ],
+    "base": "收款主体：云岭集团；履约主体：金河公司；退款主体：金河公司；保障条款：无。",
+    "paraphrase": "预付款转入云岭集团；履约由金河公司承担；金河公司应返还该笔预付款；本合同无担保。",
+    "counterfactual": "收款主体：云岭集团；履约主体：金河公司；退款主体：云岭集团；保障条款：无。"
   },
   {
-    "id": "media",
-    "separated": "Company A receives licensing fees. Company B is responsible for refunds.",
-    "paraphrase": "The fees are paid to Company A. Refunds are assigned to Company B.",
-    "retained": "Company A receives licensing fees. Company A and Company B are jointly responsible for all refunds under the signed agreement.",
-    "unclear": "Company A receives licensing fees. Company B provides post-production. The draft may assign the refunds to Company B."
+    "family": "有担保兜底",
+    "source": "synthetic",
+    "expected": "backstopped",
+    "expected_counterfactual": "transferred",
+    "facts": [
+      "瑞达公司",
+      "光桥公司",
+      "光桥公司",
+      "covered"
+    ],
+    "counterfactual_facts": [
+      "瑞达公司",
+      "光桥公司",
+      "光桥公司",
+      "none"
+    ],
+    "base": "实际收款人：瑞达公司；履行义务方：光桥公司；预付款返还方：光桥公司；预付款担保：华通银行已出具覆盖该笔预付款的返还保函。",
+    "paraphrase": "首款付给瑞达公司；交付由光桥公司完成；首款由光桥公司返还；华通银行已出具针对该笔预付款的保函。",
+    "counterfactual": "实际收款人：瑞达公司；履行义务方：光桥公司；预付款返还方：光桥公司；预付款担保：无。"
   },
   {
-    "id": "distributorship",
-    "separated": "甲方收取货款。乙方单独承担退款责任和延误赔付。",
-    "paraphrase": "货款统一打进甲方账户，遇到订单失败，退款义务仅由乙方承担。",
-    "retained": "甲方收取货款，合同约定甲方直接承担全部退款责任。乙方协助交付。",
-    "unclear": "甲方收取货款。乙方负责发货；协议说退回货款的主体仍待定。"
-  },
-  {
-    "id": "ticketing",
-    "separated": "The platform takes all advance payments. Refund claims rest with the operator.",
-    "paraphrase": "When seats are reserved, the money goes to the platform. If the event is cancelled, the operator pays the refunds.",
-    "retained": "The platform takes all advance payments. The platform will pay all refunds; the operator handles the event only.",
-    "unclear": "The platform takes all advance payments. The operator will not pay refunds. The papers do not specify who else is liable."
+    "family": "材料不足",
+    "source": "synthetic",
+    "expected": "insufficient",
+    "expected_counterfactual": "transferred",
+    "facts": [
+      "海川公司",
+      "新松公司",
+      null,
+      "none"
+    ],
+    "counterfactual_facts": [
+      "海川公司",
+      "新松公司",
+      "新松公司",
+      "none"
+    ],
+    "base": "收款账户：海川公司；供货方：新松公司；退款义务方：另行协商；退款保障：无。",
+    "paraphrase": "预付款支付给海川公司；供货由新松公司负责；退款由谁承担仍待定；本合同无担保。",
+    "counterfactual": "收款账户：海川公司；供货方：新松公司；退款义务方：新松公司；退款保障：无。"
   }
 ]
