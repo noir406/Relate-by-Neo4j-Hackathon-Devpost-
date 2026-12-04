@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from structmem.engine import StructMemEngine
 from structmem.llm_client import OpenAICompatClient, load_dotenv
@@ -174,7 +174,8 @@ def main() -> None:
 
     llm = OpenAICompatClient(cache_dir=os.path.join(ROOT, ".cache"))
     engine = StructMemEngine(db_path=args.db, llm=llm)
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(engine))
+    # Neo4j Relate connections are thread-affine (DB-API threadsafety=1), so HTTPServer handles requests on the owner thread.
+    srv = HTTPServer((args.host, args.port), make_handler(engine))
     print(f"StructMem on Relate listening at http://{args.host}:{args.port} (db={args.db}, llm_enabled={llm.enabled})")
     try:
         srv.serve_forever()
