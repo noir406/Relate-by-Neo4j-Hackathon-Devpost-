@@ -58,6 +58,30 @@ class RealMaterialTests(unittest.TestCase):
                     if row["quote"]:
                         self.assertIn(row["quote"], text)
 
+    def test_supporting_judgments_cover_agency_and_transferred_families(self):
+        import hashlib
+
+        root = Path(__file__).resolve().parents[1]
+        supporting = json.loads((DATA / "supporting.json").read_text(encoding="utf-8"))
+        cases = supporting["cases"]
+        self.assertGreaterEqual(len(cases), 6)
+        self.assertEqual({case["family"] for case in cases}, {"agency", "transferred"})
+        verified_quotes = 0
+        for case in cases:
+            text_path = root / case["text_file"]
+            text = text_path.read_text(encoding="utf-8")
+            self.assertEqual(len(text), case["text_chars"])
+            digest = hashlib.sha256(text_path.read_bytes()).hexdigest()
+            self.assertEqual(digest, case["text_sha256"], case["id"])
+            for quote in case["clause_quotes"]:
+                if quote["in_text"]:
+                    self.assertIn(quote["quote"], text, f"{case['id']} 的引文不在文本中")
+                    verified_quotes += 1
+                else:
+                    # A1 is a scan with OCR errors; its quotes are page-image verified.
+                    self.assertIn("页面图像", quote.get("verification_note", ""))
+        self.assertGreaterEqual(verified_quotes, 17)
+
     def test_performance_bond_boilerplate_is_not_a_prepayment_backstop(self):
         # The real Gansu contract has generic 13.3 wording about refunding a
         # performance bond while the special terms leave the bond uncollected.
