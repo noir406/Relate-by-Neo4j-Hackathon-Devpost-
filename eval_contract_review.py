@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from review_contract import flash_client
+from review_contract import deepseek_client
 from structmem.api import StructMemService
 from structmem.prepayment import review_prepayment
 
@@ -46,7 +46,7 @@ def run(cases, llm):
             svc.close()
     groups = [results[i:i + 3] for i in range(0, len(results), 3)]
     return {
-        "source": "synthetic", "mode": "deepseek-flash" if llm else "offline",
+        "source": "synthetic", "mode": llm.fast_model if llm else "offline",
         "rows": len(results), "families": len(groups),
         "passed": sum(r["passed"] for r in results),
         "facts_correct": sum(r["fact_matches"] for r in results),
@@ -60,13 +60,13 @@ def run(cases, llm):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, help="Use the configured DeepSeek Flash endpoint.")
+    parser.add_argument("--env-file", type=Path, help="Use the configured DeepSeek endpoint.")
     parser.add_argument("--no-cache", action="store_true", help="Request fresh responses in DeepSeek mode.")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     path = Path(__file__).resolve().parent / "data" / "contract_review_cases.json"
     cases = json.loads(path.read_text(encoding="utf-8"))
-    llm = flash_client(args.env_file) if args.env_file else None
+    llm = deepseek_client(args.env_file) if args.env_file else None
     if llm and args.no_cache:
         llm.cache_dir = None
     report = run(cases, llm)

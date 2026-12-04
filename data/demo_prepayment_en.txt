@@ -1,0 +1,17 @@
+Equipment Purchase Agreement excerpt (adapted-template / synthetic)
+
+Buyer (purchaser): North Quay Engineering Ltd
+Seller (supplier): Ridgeway Equipment Ltd
+Payment Agent: Harbour Settlement Ltd
+
+1. Payment
+The Buyer shall pay the advance payment to the Payment Agent, which collects on behalf of the Seller. The remaining amount is payable after acceptance.
+
+2. Delivery and acceptance
+The Seller shall deliver the equipment to the Buyer's designated site. The Buyer will inspect it before acceptance.
+
+3. Termination and refund
+The Buyer may give notice if delivery fails. The Seller shall refund the advance payment for undelivered goods.
+
+4. Security
+No advance payment guarantee is provided under this agreement.

@@ -14,3 +14,4 @@ venv/
 *.rl-*
 .cache/
 data/*.rl
+.vs/

@@ -22,26 +22,36 @@ ASK = {
     "refund": "交付失败或合同解除后，哪一主体必须返还该笔预付款？",
     "backstop": "这笔预付款有无可核对的返还担保或托管？请查金额、触发条件和期限。",
 }
-_ENTITY = r"(?P<party>[\w·（）() -]{1,36}?(?:公司|集团|银行|银行支行|机构|平台|工厂|供应商|甲方|乙方|丙方))"
+_ENTITY = r"(?P<party>[\w·（）() -]{0,36}?(?:公司|集团|银行|银行支行|机构|平台|工厂|供应商|甲方|乙方|丙方))"
+_EN_PARTY = r"(?P<party>(?:the\s+)?(?:buyer|seller|supplier|contractor|purchaser|payment agent))\b"
 _PROSE = {
     "payment": (
         rf"(?:预付款|首款|首期款|订金)(?:全部|直接|统一)?(?:汇入|打入|支付给|付给|转入){_ENTITY}",
         rf"{_ENTITY}(?:直接|受托|仅负责|统一|仅)?(?:收取|接收|代收)(?:全部|首期|本笔|该笔)?(?:预付款|首款|订金)",
+        rf"(?:pay|remit|transfer)\b[^.;\n]{{0,75}}\b(?:advance|prepayment|deposit)\b[^.;\n]{{0,35}}\bto\s+{_EN_PARTY}",
+        rf"{_EN_PARTY}\s+(?:shall\s+|will\s+)?(?:collects?|receives?)\s+the\s+(?:advance|prepayment|deposit)",
     ),
     "delivery": (
         rf"(?:供货|交付|履约)由{_ENTITY}(?:负责|完成|承担)",
         rf"{_ENTITY}(?:独立|负责|承担|依约)(?:供货|交付|履约|发货|完成交付)",
+        rf"{_EN_PARTY}\s+(?:(?:shall|must|will)\s+)?(?:deliver|supply|delivers|supplies)\b",
     ),
     "refund": (
         rf"(?:预付款|首款)(?:仅|只)?由{_ENTITY}(?:全额)?(?:退还|返还)",
         rf"{_ENTITY}(?:须|应|负责|承担|必须)(?:全额|无条件)?(?:退还|返还)(?:本笔|该笔|未交付部分的)?(?:预付款|首款|订金)",
+        rf"{_EN_PARTY}\s+(?:(?:shall|must|will)\s+)?(?:refund|return|repay|refunds)\b[^.;\n]{{0,55}}\b(?:advance|prepayment|deposit)\b",
     ),
 }
 _PENDING = re.compile(r"待定|另行协商|另行约定|待补|尚未明确|未约定|不明|未明确|未提交|未签发|正在办理|subject to agreement|tbd|unspecified", re.I)
-_NONE = re.compile(r"无(?:任何)?(?:担保|保函|托管|兜底)|不提供(?:任何)?(?:担保|保函|托管)|未设置(?:担保|保函|托管)|^(?:无|none|not provided)$", re.I)
+_NONE = re.compile(r"无(?:任何)?(?:担保|保函|托管|兜底)|不提供(?:任何)?(?:担保|保函|托管)|未设置(?:担保|保函|托管)|\bno (?:advance payment |refund )?(?:guarantee|escrow)\b|^(?:无|none|not provided)$", re.I)
 _AGENCY = re.compile(r"代收|受托收取|collection agent|collects on behalf", re.I)
-_COVER = re.compile(r"预付款.{0,12}(?:保函|返还担保|返还保证|托管)|(?:保函|担保|托管).{0,22}(?:预付款|首款)|refund guarantee|escrow", re.I)
-_CONDITIONAL = re.compile(r"须另行|拟提供|拟签发|如能提供|以另行签署|尚待|可考虑|签约后(?:再|另行)?提供|计划(?:提供|出具)")
+_COVER = re.compile(r"预付款.{0,12}(?:保函|返还担保|返还保证|托管)|(?:保函|担保|托管).{0,22}(?:预付款|首款)|advance payment guarantee|refund guarantee|escrow", re.I)
+_CONDITIONAL = re.compile(r"须另行|拟提供|拟签发|如能提供|以另行签署|尚待|可考虑|签约后(?:再|另行)?提供|计划(?:提供|出具)|(?:shall|will) (?:provide|issue|obtain)|not yet issued", re.I)
+_ALIAS_LINE = re.compile(
+    r"(?:^|[；;\n])\s*([甲乙丙]方|Buyer|Seller|Supplier|Purchaser|Contractor|Payment Agent)"
+    r"\s*(?:（[^）\n]+）|\([^\n)]+\))?\s*[:：]\s*([^\n；;。]+)", re.I,
+)
+_NAMED_ALIAS = re.compile(r"([\w· -]+?(?:公司|集团|机构|银行))\s*[（(]\s*(?:以下)?(?:简称|下称)\s*[“\"]?([^）)”\"\n]+)[”\"]?\s*[）)]")
 _NEGATED = {
     "payment": re.compile(r"不(?:承担收款|直接收款|收取|代收)|未(?:收款|收取)"),
     "delivery": re.compile(r"不(?:负责|承担)(?:供货|交付|履约)|不予交付"),
@@ -51,6 +61,10 @@ _NEGATED = {
 
 def _party(value: str) -> str:
     return re.split(r"[（(，,；;]|(?:受托|仅代收|代收|负责|承担|提供)", value.strip(" \t“”\"。：:"))[0].strip()
+
+
+def _party_key(value: str) -> str:
+    return re.sub(r"^the\s+", "", value.strip().casefold())
 
 
 def _quote_state(field: str, quote: str, value: str) -> str:
@@ -102,9 +116,12 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
                         value = re.sub(rf"^(?:{headings})\s*[:：]\s*", "", quote, flags=re.I)
                     if value and quote and quote in text and value in quote:
                         found[field].append(dict(_fact(field, value, quote), source="deepseek"))
-    for clause in re.split(r"[;\n；。！？]+", text):
+    model_fields = {field for field, rows in found.items() if rows}
+    for clause in re.split(r"[;\n；。！？]+|(?<=[.!?])\s+", text):
         quote = clause.strip()
         for field, labels in FIELDS.items():
+            if field in model_fields:
+                continue
             pattern = "|".join(map(re.escape, labels))
             label = re.search(rf"(?:{pattern})\s*[:：]\s*(.+)", quote, re.I)
             if label:
@@ -115,22 +132,21 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
                     found[field].append(dict(_fact(field, quote, quote), source="pattern"))
                 continue
             for predicate in _PROSE[field]:
-                match = re.search(predicate, quote)
+                match = re.search(predicate, quote, re.I)
                 if match:
                     found[field].append(dict(_fact(field, match["party"], quote), source="pattern"))
                     break
-    aliases = {alias: name.strip() for alias, name in re.findall(
-        r"(?:^|[；;\n])\s*([甲乙丙]方)\s*[:：]\s*([^\n；;。]+)", text,
-    )}
+    aliases = {_party_key(alias): name.strip().removesuffix(".") for alias, name in _ALIAS_LINE.findall(text)}
+    aliases.update({_party_key(alias): name.strip() for name, alias in _NAMED_ALIAS.findall(text)})
     facts = {}
     for field, rows in found.items():
         if field != "backstop":
-            rows = [dict(row, value=aliases.get(row["value"], row["value"])) for row in rows]
+            rows = [dict(row, value=aliases.get(_party_key(row["value"]), row["value"])) for row in rows]
         if not rows:
             facts[field] = {"state": "missing", "value": "", "quote": ""}
             continue
         known = [row for row in rows if row["state"] != "unclear"]
-        signals = {(row["state"], row["value"] if field != "backstop" else "") for row in known}
+        signals = {(row["state"], _party_key(row["value"]) if field != "backstop" else "") for row in known}
         facts[field] = known[0] if len(signals) == 1 else {
             "state": "unclear", "value": "", "quote": rows[0]["quote"],
         }
@@ -144,7 +160,7 @@ def _classify(facts: dict[str, Any]) -> str:
     payment, delivery, refund, backstop = (facts[k] for k in FIELDS)
     if not all(row["value"] for row in (payment, delivery, refund)):
         return "insufficient"
-    if payment["value"] == refund["value"]:
+    if _party_key(payment["value"]) == _party_key(refund["value"]):
         return "retained"
     if payment["state"] == "agent":
         return "agency"
@@ -207,12 +223,29 @@ def review_prepayment(store: RelateMemoryStore, text: str, llm: OpenAICompatClie
         ORDER BY c.id
         """, {"id": kind},
     )
+    context = store.query_mechanism_context(primary["mechanism"])
     return {
         "mode": "llm" if llm else "offline",
         "facts": facts,
         "assessment": kind,
         "match": {**primary, "source": "synthetic"},
         "counterexamples": [{**row, "source": "synthetic"} for row in counterexamples],
-        "past_memories": store.list_memories("B37a")[:2] if kind in ("transferred", "backstopped") else [],
+        "past_memories": context["memories"][:2] if kind in ("transferred", "backstopped") else [],
+        "confusable_paths": [
+            {**row, "path": [primary["mechanism"], "CONFUSABLE_WITH", row["confusable_id"]]}
+            for row in context["confusable"]
+        ],
+        "evolution_paths": [
+            {
+                "path": [primary["mechanism"], "EVOLVES_TO", edge["to_id"]],
+                "trigger": edge["trigger"], "evidence_check": edge["evidence_note"], "status": "verify_trigger",
+                "next_checks": [
+                    {**next_edge, "path": [primary["mechanism"], "EVOLVES_TO", edge["to_id"], "EVOLVES_TO", next_edge["to_id"]]}
+                    for next_edge in store.evolution_neighbors(edge["to_id"])
+                    if next_edge["to_id"] not in (primary["mechanism"], edge["to_id"])
+                ],
+            }
+            for edge in context["evolves_to"]
+        ],
         "questions": [ASK[k] for k in FIELDS if facts[k]["state"] in ("missing", "unclear")] + [primary["check"]],
     }

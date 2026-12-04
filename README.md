@@ -76,6 +76,9 @@ python server.py --pack project-decisions --db my_project.rl
 
 # 4. Record a prepayment review against the included synthetic contract
 python review_contract.py data/demo_prepayment.txt
+# Multisection demos. Both are adapted-template/synthetic.
+python review_contract.py data/demo_prepayment_zh.txt
+python review_contract.py data/demo_prepayment_en.txt --lang en
 # Evaluate five scenario families with paraphrases and counterfactuals
 python eval_contract_review.py
 # Optional DeepSeek Flash extraction against the same fixtures
@@ -85,7 +88,16 @@ python eval_contract_review.py --env-file .env --no-cache
 ### Optional BYOK LLM Configuration
 Copy `.env.example` to `.env` and set an OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). The provider receives the active proposal or postmortem text when it is used for extraction or routing. Offline mode uses package-defined routing groups with the same Relate store. It supports reproducible examples and may abstain when a free-form paraphrase lacks those cues.
 
-The prepayment CLI accepts UTF-8 contract text and shows the quoted payee, delivery party, refund obligor and refund backstop. It queries Relate for the B37a boundary case and its contrasting cases, then lists the next evidence checks. An explicitly missing role stays open. The included cases are synthetic. See the [prepayment evaluation](docs/prepayment-evaluation.md) for the commands and results.
+The prepayment CLI accepts UTF-8 contract text and shows the quoted payee, delivery party, refund obligor and refund backstop. It queries the B37a boundary case, its contrasting cases, and the outgoing comparison and evolution edges. The preview extends one more directed evolution hop and prints the trigger and evidence check at each step. In model mode a field with a valid source quotation is taken from the model; the rule extractor supplies fields lacking such a citation. The official DeepSeek client accepts `deepseek-chat` and `deepseek-flash`. See the [prepayment evaluation](docs/prepayment-evaluation.md) for the commands and results.
+
+To open a second pack with the same store and search service, export a local sandbox bundle and point the server to the resulting file:
+
+```bash
+python export_analogy_pack.py /path/to/abstract-map-v2/web_sandbox/sandbox_data.json analogy_pack.rl
+python server.py --db analogy_pack.rl
+```
+
+The export carries mechanism definitions and directed edges whose source supplies a trigger. It does not include scenario cards, private memories or locally authored condition details. Query the loaded file through `POST /search`, and pass a known `mechanism_id` for directed inspection.
 
 ### Directed checks in `POST /search`
 
