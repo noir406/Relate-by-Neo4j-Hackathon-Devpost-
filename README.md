@@ -1,89 +1,92 @@
 # StructMem on Neo4j Relate
 
-**Structural Agent Memory & Proof-Carrying Cache in a Single Embedded `.rl` Graph File**  
-*Built for the [Relate by Neo4j Hackathon 2026](https://relate.devpost.com/) — Theme: **Context, Connected***
+**Single-File Structural Agent Memory for Proposal & Contract Decision Reviews**  
+*Built for the [Relate by Neo4j Hackathon 2026](https://relate.devpost.com/) (Submission Deadline: Dec 11, 2026 18:00 PST / Dec 12, 2026 10:00 Beijing Time)*
 
 ---
 
-## Why Flat Vector Memory Breaks (And Why a Relate Graph Fixes It)
+## Who This Is For & What It Does
 
-Most AI agent memory systems chunk past chats into flat vector stores. That fails in three predictable ways:
-1. **Cross-domain blindness**: A lesson learned in *real estate* ("parent sweeps upfront rent, shell subsidiary absorbs refunds") shares almost zero keywords with a *manufacturing supply contract* ("offshore buyer locks terminal margin, factories absorb raw-material and penalty liability") — flat RAG misses it completely.
-2. **Multi-turn smokescreen drift**: When earlier conversation turns prime a near-neighbor mechanism (e.g., *moral hazard* or *euphemistic rebranding*), even strong frontier models drift away from the true structural boundary.
-3. **Memory poisoning degrades strong models**: In our 8-case independent blind evaluation (96 graded items), injecting uncurated, slogan-only, duplicate, or mis-anchored memory cards into Top-1 actively dragged a frontier model down (`-0.100`) even when structural routing achieved `8/8 (100%)`.
+Our first target user is someone who repeatedly reviews different project proposals and contracts.
 
-**StructMem** solves all three inside a **single portable Neo4j Relate (`.rl`) embedded graph database** queried with **Cypher 25**:
+In Session 1, a past postmortem records **who collected money first, who actually bore the loss, and what clause was changed afterward** — preserving the original verbatim wording and provenance inside the user's own local **Neo4j Relate (`.rl`)** file.
+
+In Session 2, when reviewing a new proposal with different wording in a completely different industry, the agent retrieves that original quote through the Relate graph, compares confusable sibling mechanisms to prevent false analogies, points out **which concrete evidence is missing in the new contract**, and lets the user decide whether to reuse the past lesson.
+
+---
+
+## Architecture: How One Memory Enters the Next Decision
 
 ```mermaid
-flowchart LR
-    U["Incoming Query / Multi-Turn Context"] --> R["Fast Structural Router (<1s, BYOK or Offline)"]
-    R --> B["(:Bridge) 103 Mechanism Primitives"]
-    subgraph Relate ["Neo4j Relate Embedded Graph (.rl · Cypher 25)"]
-        B -->|"[:ANCHORED_TO]"| PM["(:PersonalMemory) Gated Private Postmortems"]
-        B -->|"[:CONFUSABLE_WITH]"| D["Sibling Decoy Boundary (Δ Separator)"]
-        B -->|"[:EVOLVES_TO]"| NH["392 Conditional Next-Hop Risks"]
-        A["(:Axiom) Lean 4 / Deterministic Proof Cache"] -->|"[:VERIFIES]"| B
-    end
-    Add["POST /add"] --> Gate["4-Gate Admission Control\n(Valid Bridge · Concrete Fact · Delta · Dedup)"]
-    Gate -->|"Accepted"| PM
-    Gate -->|"Rejected"| Rej["Poisoned / Slogan / Duplicate Blocked"]
+flowchart TD
+    A["Past Postmortem · POST /add"] --> B["Extract fact, trigger condition, verdict & changed clause\nPreserve raw_text & source"]
+    B --> C{"Admission Control\nComplete fields · Grounded mechanism · Same-scenario dedup"}
+    C -->|Missing info or existing ID| D["Return needs_info or existing memory_id"]
+    C -->|Passed| G[("User's local Neo4j Relate .rl\nMechanisms · Private Memories · Verification Cache")]
+    Q["New Proposal · POST /search"] --> R["Route active event to candidate mechanism\n(Optional BYOK LLM or deterministic offline router)"]
+    R --> L["Cypher 25 query in current user's .rl\nRecall quotes · Compare CONFUSABLE_WITH · Check EVOLVES_TO triggers"]
+    G --> L
+    L --> P["Return verbatim quotes, boundary checks & missing-evidence questions"]
+    L -->|Numerical rule B75| V["Exact tp vs fp check (+ real Lean 4 when installed)\nVersioned cache · Preserves current input_source"]
+    V --> P
+    P --> F["Fast models: cite high-confidence past lessons directly"]
+    P --> S["Strong models: receive quotes & boundaries, choose whether to cite"]
 ```
 
 ---
 
-## Relate Cypher 25 Graph Schema
+## Relate Graph Model (Cypher 25, Single `.rl` File per User)
 
-All public structure and private experience live in one zero-infrastructure `.rl` file:
-- `(:Bridge {id, name, domain, one_line, theory})` — **103** fine-grained mechanism primitives
-- `(:Bridge)-[:EVOLVES_TO {prob, edge_type, trigger}]->(:Bridge)` — **392** conditional evolution edges
-- `(:Bridge)-[:CONFUSABLE_WITH {shared_s, delta_rule}]->(:Bridge)` — **16** directed sibling-decoy guard edges (`8` empirically validated near-neighbor pairs)
-- `(:Axiom {id, verifier_kind, lean_theorem, summary})-[:VERIFIES]->(:Bridge)` — Proof-carrying numerical verifiers (`B75` mean-median scissors, `B76` compounding drawdown, `B78` discrete probability conservation & tail-risk EV) plus soft-premise `CONDITIONAL` checklists (`B71`)
-- `(:PersonalMemory {id, title, fact, trigger_delta, outcome, verdict})-[:ANCHORED_TO]->(:Bridge)` — Portable private user lessons that survive model switches
-
----
-
-## Empirical Motivation (8-Case Independent Third-Party Blind Eval)
-
-Before building StructMem on Relate, we ran an 8-case multi-turn smokescreen + hidden subject-swap benchmark graded blindly by an independent third-party model (96 items, 4-tier contrastive rubric `T3=+1.0 / T2=+0.25 / T1=0.0 / T0=-0.5`, weighted `0.6/0.3/0.1`):
-- **Zero-leakage 103-bridge fast router (thinking OFF)**: **`8/8 (100%)`** leaf-bridge hit rate in **`0.65s`** average.
-- **Fast-model gain (`DeepSeek`)**: Structural routing + memory (`1.17s` thinking OFF) scored **`+0.509`** (`0` decoy traps) vs bare thinking-ON baseline (`6.88s`, **`+0.363`**, `1` decoy trap + `1` token-exhaustion empty output) — **6x faster and `+0.146` higher**.
-- **Frontier-model boundary correction (`Gemini 4 Neon High`)**: Even a high-thinking frontier model drifted on `S4` (*dog-whistle dual coding* vs *smiling dagger*), where the `0.60s` structural router beat bare Neon by **`+0.675` (`+0.925` vs `+0.250`)** — while uncurated legacy cards caused the only drag (`-0.100`), directly motivating **4-Gate Admission Control** and **Tiered Injection (`fast` vs `strong`)**.
-- **Lean 4.36.0 numerical kernel**: Numerical axioms (`B75/B76/B78`) verified with zero `sorry`, cutting reasoning cost by `60%–78%` while eliminating arithmetic/sycophancy drift.
+- **Storage isolation**: Single-user local service. Each user has an isolated `.rl` file seeded from `structmem/seed.py`. Public repo contains only curated mechanism definitions and clearly labeled synthetic demo records; real users' raw postmortems stay strictly in their local `.rl` file.
+- **Three distinct graph relationships**:
+  1. `(:PersonalMemory)-[:ANCHORED_TO {evidence_basis}]->(:Mechanism)`: Links verbatim postmortems (`raw_text`, `source`, `fact`, `trigger_condition`, `outcome_or_verdict`, `changed_clause`) to structural mechanisms. Out-of-graph user paths can be stored cleanly as `(:PendingCandidate)` without forcing a match.
+  2. `(:Mechanism)-[:CONFUSABLE_WITH {shared_surface, source_required_evidence, target_required_evidence, separator_question}]->(:Mechanism)`: Forward and reverse queries explicitly compare the required evidence of both mechanisms.
+  3. `(:Mechanism)-[:EVOLVES_TO {prob, trigger, evidence_note}]->(:Mechanism)`: Strictly directed conditional next steps; only edges with non-empty triggers are loaded.
+- **Numerical Verification (`B75` implemented first)**:
+  - `B75` (`AbstractMap.B75_FalsePositivesDominate`): exact rational comparison of true-positive count (`tp`) vs false-positive count (`fp`). Missing parameters return `CONDITIONAL` with exact `missing_slots`.
+  - Versioned cache (`VerificationCache` node in Relate) reuses computation **only** when `(rule_id, rule_version, normalized_inputs)` match, while always preserving the current request's `input_source`.
+  - **Honest Lean 4 witnesses**: A `lean_witness` is attached **only** when a real local `lean` binary compiles the theorem with exit code `0` (`lean_verified: true`). Otherwise `lean_verified: false, lean_witness: null`.
+  - `B76` (Simpson's Reversal) and `B78` (Discrete Ergodicity Breaking, where probability sum = 1 is an input check) are declared with accurate metadata in the public seed for Milestone 2 expansion.
 
 ---
 
-## 3-Minute Quickstart (Works 100% Offline or BYOK)
+## 3-Minute Quickstart (Works Offline or BYOK)
+
+Tested on Windows x64, Python 3.11.5, `relate-db==1.5.0`.
 
 ```bash
 pip install -r requirements.txt
 
-# 1. Run real Neo4j Relate (.rl) integration tests
+# 1. Run Milestone 1 acceptance tests (persistence, idempotent dedup, user isolation, directional edges, B75 + Lean)
 python -m unittest discover -s tests -v
 
-# 2. Run the 3-scenario comparison (Naive surface RAG vs StructMem on Relate)
-python demo_benchmark.py
+# 2. Replay the 3 end-to-end scenarios against real Relate .rl files
+python demo_replay.py
 
-# 3. Start the REST API (/add, /search, /graph/stats) & interactive UI
-python server.py --port 8765
+# 3. Start the local server (/add, /search, /verify, /graph/stats) & web UI
+python server.py --port 8765 --demo-seed
 # Open http://127.0.0.1:8765
 ```
 
-### Bring Your Own API Key (Optional)
-Copy `.env.example` to `.env` and fill in any OpenAI-compatible provider (`OpenAI`, `DeepSeek`, or a local gateway):
-```env
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=your-key-here
-FAST_MODEL=gpt-4o-mini
-STRONG_MODEL=gpt-4o
-```
-Without an API key, StructMem still runs end-to-end against the real **Neo4j Relate `.rl`** database using deterministic routing, Cypher 25 graph traversal, 4-gate Admission Control, and the Proof-Carrying Cache.
+### Optional BYOK LLM Configuration
+Copy `.env.example` to `.env` and set any OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). Only the minimal text needed for the routing step is sent to the LLM. Without an API key, offline mode still runs against the real Neo4j Relate `.rl` database with a fixed deterministic router for reproducible replay.
 
 ---
 
-## API Contract (Aligned with Agent Memory Leaderboard)
-- `POST /add`: Runs 4-Gate Admission Control (valid Relate Bridge, concrete fact `>=20` chars, explicit `trigger_delta`, actionable `outcome/verdict`, same-bridge deduplication) before committing `(:PersonalMemory)-[:ANCHORED_TO]->(:Bridge)` into `.rl`.
-- `POST /search`: Routes query to a `(:Bridge)` coordinate, executes Cypher 25 traversal for cross-domain `PersonalMemory`, `CONFUSABLE_WITH` decoy guards, `EVOLVES_TO` next hops, and `Axiom` proof verification, returning tiered `fast` or `strong` context policies.
-- `GET /graph/stats` & `GET /memories`: Live Cypher 25 counts and persisted `.rl` memory inspection.
+## Evidence Status & Honest Boundaries
+
+- **Verified in Milestone 1 (this repository)**:
+  - Real `relate-db==1.5.0` `.rl` persistence across shutdown/restart, idempotent duplicate detection returning the exact existing `memory_id`, per-user `.rl` isolation, directional `CONFUSABLE_WITH` / triggered `EVOLVES_TO` Cypher 25 queries, out-of-graph `PendingCandidate` preservation, and `B75` exact numerical verification (with real local Lean 4 compilation when `lean` is on `PATH`).
+- **Context from prior research (`abstract-map-v2`)**:
+  - In a prior 8-case analogy blind evaluation, bare frontier reasoning scored `0.706` while injecting legacy uncurated cards scored `0.606`; on DeepSeek, `0.363` vs `0.509` also changed thinking settings. That finding directly motivated **Admission Control** and our **non-coercive strong-model policy** (presenting verbatim quotes + boundaries so strong models and users choose whether to cite).
+  - Whether personal structural memory measurably improves contract-review decisions over *no-memory* and *vector-memory* baselines under identical model and token budgets is scheduled for **Milestone 2** controlled evaluation.
+
+---
+
+## Hackathon Disclosures
+
+- **Prior-project reuse**: Mechanism taxonomy concepts and the `B75`/`B76`/`B78` rule specifications are distilled from our prior open research repository (`abstract-map-v2`), refactored here into a clean, single-file Neo4j Relate memory architecture with new storage, admission, isolation, and verification code.
+- **AI usage disclosure**: AI coding assistants were used to assist with architecture review, scaffolding, test authoring, and documentation; all Relate `.rl` integration tests and numerical verifications were executed and verified locally.
 
 ## License
 MIT

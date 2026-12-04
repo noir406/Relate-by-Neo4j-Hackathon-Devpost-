@@ -1,5 +1,5 @@
-"""StructMem on Relate: Structural Agent Memory & Proof-Carrying Cache powered by Neo4j Relate."""
-from .engine import StructMemEngine
-from .graph_store import RelateGraphStore
+"""StructMem on Neo4j Relate — Milestone 1 Structured Agent Memory."""
+from .api import StructMemService
+from .store import RelateMemoryStore
 
-__all__ = ["StructMemEngine", "RelateGraphStore"]
+__all__ = ["StructMemService", "RelateMemoryStore"]
