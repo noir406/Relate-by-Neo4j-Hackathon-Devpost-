@@ -189,7 +189,7 @@ def _quote_state(field: str, quote: str, value: str) -> str:
     if field == "payment" and _AGENCY.search(quote):
         return "agent"
     if field == "backstop":
-        if _NONE.search(value):
+        if _NONE.search(value) or _NONE.search(quote):
             return "none"
         if _CONDITIONAL.search(quote):
             return "unclear"
@@ -275,9 +275,10 @@ def extract_facts(text: str, llm: OpenAICompatClient | None = None) -> dict[str,
                 found[field].append(dict(_fact(field, raw, quote), source="pattern"))
                 continue
             if field == "backstop":
-                matched = _COVER.search(quote)
-                if matched is None and _NONE.search(quote) and re.search(r"担保|保函|兜底|托管", quote):
-                    matched = _NONE.search(quote)
+                explicit_none = _NONE.search(quote)
+                matched = explicit_none if explicit_none and (
+                    _COVER.search(quote) or re.search(r"担保|保函|兜底|托管", quote)
+                ) else _COVER.search(quote)
                 if matched:
                     found[field].append(dict(_fact(field, matched.group(0), quote), source="pattern"))
                 continue
@@ -404,6 +405,6 @@ def review_prepayment(store: RelateMemoryStore, text: str, llm: OpenAICompatClie
                 ],
             }
             for edge in context["evolves_to"]
-        ],
+        ] if kind in ("transferred", "backstopped", "agency") else [],
         "questions": [ASK[k] for k in FIELDS if facts[k]["state"] in ("missing", "unclear")] + [primary["check"]],
     }

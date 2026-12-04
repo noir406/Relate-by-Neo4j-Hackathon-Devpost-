@@ -1,0 +1,18 @@
+Equipment Purchase Agreement excerpt (adapted-template / synthetic)
+
+Buyer (purchaser): North Quay Engineering Ltd
+Seller (supplier): Ridgeway Equipment Ltd
+
+1. Payment
+The Buyer shall remit the advance according to the payment instruction below.
+Payment recipient: Ridgeway Holdings Ltd
+The holding company retains the funds under the group's treasury arrangement.
+
+2. Delivery
+The Seller shall deliver and install the equipment at the designated site. Acceptance follows a successful commissioning test.
+
+3. Termination
+The Seller shall refund the advance payment for undelivered equipment after termination. The holding company has no delivery or refund obligation.
+
+4. Security
+No advance payment guarantee is provided under this agreement.

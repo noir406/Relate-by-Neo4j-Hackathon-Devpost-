@@ -78,11 +78,12 @@ python server.py --pack project-decisions --db my_project.rl
 python review_contract.py data/demo_prepayment.txt
 # Multisection demos. Both are adapted-template/synthetic.
 python review_contract.py data/demo_prepayment_zh.txt
-python review_contract.py data/demo_prepayment_en.txt --lang en
+python review_contract.py data/demo_prepayment_en_split.txt
 # Evaluate five scenario families with paraphrases and counterfactuals
 python eval_contract_review.py
 # Optional DeepSeek Flash extraction against the same fixtures
 python eval_contract_review.py --env-file .env --no-cache
+python eval_flat_baseline.py
 
 # 5. Review the verified public-contract materials (provenance in docs/real-materials.md)
 python review_contract.py data/real_cases/fujian-350001-fjxfzb-gk-2026017.txt
@@ -137,7 +138,8 @@ Each direct check returns a `condition_id`, the trigger, and the evidence to loo
   - Still absent as real material: a signed contract with an explicit third-party collection arrangement, and one where the refund obligation is explicitly assigned to a different entity from the payee. Those two families remain synthetic and are listed as open items in [real materials](docs/real-materials.md).
 - **Context from prior research (`abstract-map-v2`)**:
   - In a prior 8-case analogy blind evaluation, bare frontier reasoning scored `0.706` while injecting legacy uncurated cards scored `0.606`; on DeepSeek, `0.363` vs `0.509` also changed thinking settings. That finding directly motivated **Admission Control** and our **non-coercive strong-model policy** (presenting verbatim quotes + boundaries so strong models and users choose whether to cite).
-  - The package replay validates traversal, quote gating and retrieval with synthetic postmortems. A blind reviewer comparison on independent material is needed to measure additional useful checks over a checklist and text-search baseline.
+  - The English recording example is available from **Run example** on the home page. Start with `--demo-seed` to show the rental postmortem alongside the contract. The panel uses local rules and calls `POST /review_prepayment`.
+  - On 18 synthetic variants, a keyword flag made 4 false positives and 4 false negatives. The full review pipeline made zero of either. On three public contracts the keyword flag made one false positive and the full pipeline made zero. For the five synthetic pairs that changed the binary risk label, the keyword flag got both sides right in zero pairs and the full pipeline in five. This compares complete flows. It does not isolate the effect of graph retrieval or measure reviewer decisions. [Reproduction and limits](docs/oab-prepayment-audit.md)
 
 ---
 

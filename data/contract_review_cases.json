@@ -103,5 +103,26 @@
     "base": "收款账户：海川公司；供货方：新松公司；退款义务方：另行协商；退款保障：无。",
     "paraphrase": "预付款支付给海川公司；供货由新松公司负责；退款由谁承担仍待定；本合同无担保。",
     "counterfactual": "收款账户：海川公司；供货方：新松公司；退款义务方：新松公司；退款保障：无。"
+  },
+  {
+    "family": "English split",
+    "source": "synthetic",
+    "expected": "transferred",
+    "expected_counterfactual": "retained",
+    "facts": [
+      "Ridgeway Holdings Ltd",
+      "Ridgeway Equipment Ltd",
+      "Ridgeway Equipment Ltd",
+      "none"
+    ],
+    "counterfactual_facts": [
+      "Ridgeway Equipment Ltd",
+      "Ridgeway Equipment Ltd",
+      "Ridgeway Equipment Ltd",
+      "none"
+    ],
+    "base": "Equipment Purchase Agreement excerpt (adapted-template / synthetic)\n\nBuyer (purchaser): North Quay Engineering Ltd\nSeller (supplier): Ridgeway Equipment Ltd\n\n1. Payment\nThe Buyer shall remit the advance according to the payment instruction below.\nPayment recipient: Ridgeway Holdings Ltd\nThe holding company retains the funds under the group's treasury arrangement.\n\n2. Delivery\nThe Seller shall deliver and install the equipment at the designated site. Acceptance follows a successful commissioning test.\n\n3. Termination\nThe Seller shall refund the advance payment for undelivered equipment after termination. The holding company has no delivery or refund obligation.\n\n4. Security\nNo advance payment guarantee is provided under this agreement.\n",
+    "paraphrase": "Supply agreement (adapted-template / synthetic)\n\nBuyer: North Quay Engineering Ltd\nSupplier: Ridgeway Equipment Ltd\n\nPayment instructions\nPayment recipient: Ridgeway Holdings Ltd\nFunds are applied to the purchase order after invoice approval.\n\nPerformance\nThe Supplier must supply and install the units. The acceptance certificate records the delivery date.\n\nCancellation\nThe Supplier must repay the advance for equipment that was not delivered.\n\nRefund security\nNo refund guarantee is provided under this arrangement.\n",
+    "counterfactual": "Equipment Purchase Agreement excerpt (adapted-template / synthetic)\n\nBuyer (purchaser): North Quay Engineering Ltd\nSeller (supplier): Ridgeway Equipment Ltd\n\n1. Payment\nThe Buyer shall remit the advance according to the payment instruction below.\nPayment recipient: Ridgeway Equipment Ltd\n\n2. Delivery\nThe Seller shall deliver and install the equipment at the designated site. Acceptance follows a successful commissioning test.\n\n3. Termination\nThe Seller shall refund the advance payment for undelivered equipment after termination. The holding company has no delivery or refund obligation.\n\n4. Security\nNo advance payment guarantee is provided under this agreement.\n"
   }
 ]

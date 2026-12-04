@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,12 +37,27 @@ def deepseek_client(env_file: Path) -> OpenAICompatClient:
     return client
 
 
+def english_review(result: dict) -> dict:
+    """Supply English review copy while preserving graph IDs and original evidence."""
+    title, excerpt, check = EN_CASES[result["match"]["id"]]
+    return {
+        **result,
+        "match": {**result["match"], "title": title, "excerpt": excerpt, "check": check},
+        "counterexamples": [
+            {**row, "title": EN_CASES[row["id"]][0], "excerpt": EN_CASES[row["id"]][1]}
+            for row in result["counterexamples"]
+        ],
+        "questions": [EN_QUESTIONS[k] for k, fact in result["facts"].items()
+                      if fact["state"] in ("missing", "unclear")] + [check],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="用 Relate 核查采购预付款合同。支持 .txt 或 .md。")
     parser.add_argument("contract", type=Path)
     parser.add_argument("--db", default=":memory:", help="可选的个人 Relate 文件。")
     parser.add_argument("--env-file", type=Path, help="Use DeepSeek Flash or DeepSeek Chat. Omit for offline review.")
-    parser.add_argument("--lang", choices=("zh", "en"), default="zh")
+    parser.add_argument("--lang", choices=("auto", "zh", "en"), default="auto")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     text = args.contract.read_text(encoding="utf-8-sig")
@@ -51,10 +67,12 @@ def main() -> None:
         result = review_prepayment(service.store, text, llm)
     finally:
         service.close()
+    english = args.lang == "en" or (args.lang == "auto" and not re.search(r"[\u3400-\u9fff]", text))
+    if english:
+        result = english_review(result)
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return
-    english = args.lang == "en"
     mode = llm.fast_model if llm else ("Offline rules" if english else "离线规则")
     print(f"{'Prepayment review' if english else '预付款核查'} · {mode}")
     labels = ("Payee", "Delivery", "Refund", "Backstop") if english else ("收款", "交付", "退款", "兜底")
@@ -64,24 +82,21 @@ def main() -> None:
         if fact["quote"]:
             print(f"      {'Quote' if english else '原文'} | {fact['quote']}")
     hit = result["match"]
-    title, example, check = EN_CASES[hit["id"]] if english else (hit["title"], hit["excerpt"], hit["check"])
-    print(f"\n{'Assessment' if english else '核查结论'}  {title}")
+    print(f"\n{'Assessment' if english else '核查结论'}  {hit['title']}")
     print(f"Relate  {hit['id']} -[{hit['edge']} / {hit['relation']}]-> {hit['mechanism']}")
-    print(f"{'Synthetic case' if english else '同类示例（合成）'}  {example}")
-    for other in result["counterexamples"]:
-        print(f"{'Synthetic contrast' if english else '反例（合成）'}  {EN_CASES[other['id']][1] if english else other['excerpt']}")
-    for path in result["confusable_paths"]:
-        print(f"Relate  {' -> '.join(path['path'])}\n  {path['separator_question']}")
-    for path in result["evolution_paths"]:
-        print(f"Relate  {' -> '.join(path['path'])}\n  Verify trigger: {path['trigger']}\n  Evidence: {path['evidence_check']}")
-        for next_path in path["next_checks"]:
-            print(f"Relate  {' -> '.join(next_path['path'])}\n  Follow-on trigger: {next_path['trigger']}\n  Evidence: {next_path['evidence_note']}")
     for memory in result["past_memories"]:
         print(f"{'Past case' if english else '旧案'} ({memory['source']})  {memory['raw_text']}")
-    questions = result["questions"]
-    if english:
-        questions = [EN_QUESTIONS[k] for k, fact in result["facts"].items() if fact["state"] in ("missing", "unclear")] + [check]
-    for question in questions:
+    print(f"{'Synthetic case' if english else '同类示例（合成）'}  {hit['excerpt']}")
+    for other in result["counterexamples"]:
+        print(f"{'Synthetic contrast' if english else '反例（合成）'}  {other['excerpt']}")
+    for path in result["confusable_paths"]:
+        print(f"Relate  {' -> '.join(path['path'])}\n  {path['separator_question']}")
+    verify, evidence, follow_on = ("Verify trigger", "Evidence", "Follow-on trigger") if english else ("待核触发条件", "证据核查", "后续触发条件")
+    for path in result["evolution_paths"]:
+        print(f"Relate  {' -> '.join(path['path'])}\n  {verify}: {path['trigger']}\n  {evidence}: {path['evidence_check']}")
+        for next_path in path["next_checks"]:
+            print(f"Relate  {' -> '.join(next_path['path'])}\n  {follow_on}: {next_path['trigger']}\n  {evidence}: {next_path['evidence_note']}")
+    for question in result["questions"]:
         print(f"{'Check' if english else '待核对'}  {question}")
 
 

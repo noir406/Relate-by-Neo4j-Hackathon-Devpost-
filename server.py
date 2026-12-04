@@ -7,6 +7,8 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from review_contract import english_review
+from structmem.prepayment import review_prepayment
 
 from structmem.api import StructMemService
 from structmem.llm_client import OpenAICompatClient, load_dotenv
@@ -31,6 +33,12 @@ HTML_UI = """<!doctype html>
   pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; white-space: pre-wrap; max-height: 420px; }
   #reviewOut { white-space: pre-wrap; }
   .pill { display: inline-block; background: #e6f4f1; color: #0f766e; padding: 3px 9px; border-radius: 999px; font-size: 12px; margin-right: 6px; }
+  .demo { margin: 20px 0; }
+  .demo h2 { margin-top: 0; }
+  .demo-results { display: grid; gap: 8px; }
+  .demo-results article { border-top: 1px solid #d8dee4; padding: 9px 0; }
+  .demo-results p { margin: 5px 0; }
+  @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -38,6 +46,17 @@ HTML_UI = """<!doctype html>
   <p class="sub">Single-user local <code>.rl</code> Cypher 25 memory: bring past postmortem quotes &amp; missing-evidence checks into the next contract decision.</p>
   <div id="stats">Loading Relate graph stats...</div>
 
+  <section class="card demo" aria-labelledby="prepayment-title">
+    <h2 id="prepayment-title">Prepayment review</h2>
+    <label for="prepaymentText">Contract text</label>
+    <textarea id="prepaymentText" rows="7" placeholder="Paste the payment, delivery, refund and security clauses"></textarea>
+    <button type="button" onclick="runPrepayment(true)">Run example</button>
+    <button type="button" onclick="runPrepayment(false)">Review contract</button>
+    <p id="prepaymentStatus" role="status"></p>
+    <div id="prepaymentResults" class="demo-results"></div>
+  </section>
+
+  <details><summary>Memory and graph tools</summary>
   <div class="grid">
     <div class="card">
       <h3>1. Record a Postmortem (<code>POST /add</code>)</h3>
@@ -87,8 +106,64 @@ HTML_UI = """<!doctype html>
       <details><summary>Response details</summary><pre id="searchOut"></pre></details>
     </div>
   </div>
+  </details>
 
 <script>
+async function runPrepayment(example) {
+  const status = document.getElementById('prepaymentStatus');
+  const panel = document.getElementById('prepaymentResults');
+  const input = document.getElementById('prepaymentText');
+  const buttons = input.closest('section').querySelectorAll('button');
+  buttons.forEach(button => button.disabled = true);
+  panel.replaceChildren();
+  status.textContent = 'Reviewing contract…';
+  const section = (title, values) => {
+    if (!values.length) return;
+    const row = document.createElement('article');
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    row.append(heading);
+    for (const value of values) {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = value;
+      row.append(paragraph);
+    }
+    panel.append(row);
+  };
+  try {
+    if (example) {
+      const sample = await fetch('/review_prepayment/example');
+      if (!sample.ok) throw new Error('Could not load the example contract.');
+      input.value = await sample.text();
+    }
+    const response = await fetch('/review_prepayment', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: input.value})
+    });
+    const review = await response.json();
+    if (!response.ok) throw new Error(review.error);
+    status.textContent = review.match.title;
+    const labels = {payment: 'Payee', delivery: 'Delivery', refund: 'Refund', backstop: 'Backstop'};
+    section('Contract evidence', Object.entries(review.facts).map(([key, fact]) =>
+      labels[key] + ': ' + (fact.value || 'Unverified') + (fact.quote ? ' — ' + fact.quote : '')));
+    section('Past review from another industry', review.past_memories.map(memory => memory.source + ' — ' + memory.raw_text));
+    section('Relate paths', [
+      review.match.id + ' → ' + review.match.edge + ' → ' + review.match.mechanism,
+      ...review.confusable_paths.map(p => p.path.join(' → ') + ' — ' + p.separator_question),
+      ...review.evolution_paths.flatMap(p => [
+        p.path.join(' → ') + ' — Check trigger: ' + p.trigger + ' Evidence: ' + p.evidence_check,
+        ...p.next_checks.map(n => n.path.join(' → ') + ' — Check trigger: ' + n.trigger + ' Evidence: ' + n.evidence_note)
+      ])
+    ]);
+    section('Contrasting examples', review.counterexamples.map(item => item.excerpt));
+    section('What to verify next', review.questions);
+  } catch (error) {
+    status.textContent = String(error.message || error);
+  } finally {
+    buttons.forEach(button => button.disabled = false);
+  }
+}
+
 async function refreshStats() {
   const r = await fetch('/graph/stats');
   const d = await r.json();
@@ -175,6 +250,9 @@ def make_handler(service: StructMemService):
         def do_GET(self):
             if self.path == "/":
                 return self._send(200, HTML_UI.encode("utf-8"), "text/html; charset=utf-8")
+            if self.path == "/review_prepayment/example":
+                example = Path(ROOT) / "data" / "demo_prepayment_en_split.txt"
+                return self._send(200, example.read_bytes(), "text/plain; charset=utf-8")
             if self.path == "/health":
                 return self._send(
                     200,
@@ -194,6 +272,16 @@ def make_handler(service: StructMemService):
                 body = json.loads(raw)
             except Exception as e:
                 return self._send(400, json.dumps({"error": f"invalid_json: {e}"}).encode("utf-8"))
+
+            if self.path == "/review_prepayment":
+                text = body.get("text") if isinstance(body, dict) else None
+                if not isinstance(text, str) or not text.strip():
+                    return self._send(400, b'{"error":"Enter contract text to review."}')
+                try:
+                    res = english_review(review_prepayment(service.store, text))
+                except ValueError as exc:
+                    return self._send(422, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
             if self.path == "/add":
                 res = service.add(body)
