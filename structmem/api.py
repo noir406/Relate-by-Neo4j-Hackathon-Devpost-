@@ -18,7 +18,7 @@ class StructMemService:
         user_id: str = "default",
         include_synthetic_demo: bool = False,
         llm: OpenAICompatClient | None = None,
-        run_lean: bool = True,
+        run_lean: bool = False,
     ) -> None:
         self.store = RelateMemoryStore(db_path=db_path, user_id=user_id)
         self.store.init_from_seed(include_synthetic_demo=include_synthetic_demo)

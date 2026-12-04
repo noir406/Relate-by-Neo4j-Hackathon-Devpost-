@@ -28,6 +28,7 @@ HTML_UI = """<!doctype html>
   button { background: #0f766e; color: #fff; border: 0; padding: 9px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }
   button:hover { background: #115e59; }
   pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; white-space: pre-wrap; max-height: 420px; }
+  #reviewOut { white-space: pre-wrap; }
   .pill { display: inline-block; background: #e6f4f1; color: #0f766e; padding: 3px 9px; border-radius: 999px; font-size: 12px; margin-right: 6px; }
 </style>
 </head>
@@ -65,7 +66,7 @@ HTML_UI = """<!doctype html>
     <div class="card">
       <h3>2. Review a New Proposal (<code>POST /search</code>)</h3>
       <label>New Contract / Proposal Context</label>
-      <textarea id="q" rows="5">New Proposal: A cross-border electronics distributor keeps order volume unchanged, locks high terminal margin inside its offshore parent, and asks upstream factories to absorb all raw-material spikes and delivery refund liabilities.</textarea>
+      <textarea id="q" rows="5">New Proposal: The parent collects upfront payments. Refund liability stays in a local subsidiary.</textarea>
       <label>Target Model Tier</label>
       <select id="tier">
         <option value="strong">strong (quote + boundaries + questions; model/user chooses)</option>
@@ -74,7 +75,8 @@ HTML_UI = """<!doctype html>
       <label>Optional B75 Numerical Check JSON (e.g. screening test tp vs fp)</label>
       <input id="b75" placeholder='{"total":10000,"actual_pos":10,"sensitivity":1.0,"fpr":0.01}' />
       <button onclick="runSearch()">Query Relate (.rl)</button>
-      <pre id="searchOut">Returns recalled quotes, CONFUSABLE_WITH directional checks, EVOLVES_TO triggers, and missing evidence questions.</pre>
+      <p id="reviewOut" role="status"></p>
+      <details><summary>Response details</summary><pre id="searchOut"></pre></details>
     </div>
   </div>
 
@@ -119,7 +121,19 @@ async function runSearch() {
       input_source: 'ui://proposal-review'
     })
   });
-  document.getElementById('searchOut').textContent = JSON.stringify(await r.json(), null, 2);
+  const result = await r.json();
+  document.getElementById('searchOut').textContent = JSON.stringify(result, null, 2);
+  const review = result.payment_liability_review;
+  const messages = [];
+  if (review?.status === 'separated') messages.push('Payment and refund are assigned to different entities.');
+  if (review?.status === 'retained') messages.push('The payment recipient also bears the quoted obligation.');
+  for (const item of [...(review?.payment_recipients ?? []), ...(review?.refund_obligors ?? [])]) {
+    messages.push(item.quote);
+  }
+  if (result.missing_evidence_questions?.length) messages.push(result.missing_evidence_questions[0]);
+  const memory = result.recalled_memories?.[0];
+  if (memory) messages.push('Past case: ' + memory.raw_text);
+  document.getElementById('reviewOut').textContent = messages.join('\\n\\n') || result.route?.reason || result.error || 'Review complete.';
   refreshStats();
 }
 refreshStats();
@@ -200,10 +214,13 @@ def main() -> None:
     ap.add_argument("--db", default=os.environ.get("RELATE_DB_PATH") or os.path.join(ROOT, "user_memory.rl"))
     ap.add_argument("--user", default="local-user")
     ap.add_argument("--demo-seed", action="store_true", help="Preload clearly labeled synthetic demo memories")
+    ap.add_argument("--lean", action="store_true", help="Run Lean for numeric audit requests with no cached witness")
     args = ap.parse_args()
 
     llm = OpenAICompatClient(cache_dir=os.path.join(ROOT, ".cache"))
-    svc = StructMemService(db_path=args.db, user_id=args.user, include_synthetic_demo=args.demo_seed, llm=llm)
+    svc = StructMemService(
+        db_path=args.db, user_id=args.user, include_synthetic_demo=args.demo_seed, llm=llm, run_lean=args.lean,
+    )
     # Relate DB-API connections are thread-affine (threadsafety=1), so HTTPServer handles requests on owner thread.
     srv = HTTPServer((args.host, args.port), make_handler(svc))
     print(f"StructMem on Relate listening at http://{args.host}:{args.port} (db={args.db}, user={args.user}, llm={llm.enabled})")

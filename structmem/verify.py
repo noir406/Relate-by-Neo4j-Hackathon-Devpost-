@@ -50,7 +50,7 @@ def _run_real_lean_b75(tp: int, fp: int, holds: bool) -> tuple[bool, str | None]
         with tempfile.NamedTemporaryFile("w", suffix=".lean", encoding="utf-8", delete=False) as tf:
             tf.write(code)
             tmp_path = tf.name
-        proc = subprocess.run([lean_bin, tmp_path], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([lean_bin, tmp_path], capture_output=True, timeout=30)
         if proc.returncode == 0:
             return True, code.strip()
         return False, None
@@ -120,7 +120,7 @@ def verify_b75(
     slots: dict[str, Any] | None,
     input_source: str = "request://inline",
     store: RelateMemoryStore | None = None,
-    run_lean: bool = True,
+    run_lean: bool = False,
 ) -> dict[str, Any]:
     """Verify B75 (Base-Rate Fallacy / False-Positive Dominance) with versioned caching & optional real Lean 4 check."""
     s = slots or {}
@@ -155,9 +155,12 @@ def verify_b75(
         json.dumps({"rule_id": "B75", "rule_version": B75_RULE_VERSION, "inputs": norm}, sort_keys=True).encode("utf-8")
     ).hexdigest()[:24]
 
+    audit_key = f"{cache_key}:lean"
     if store is not None:
-        cached = store.get_cached_verification(cache_key)
-        if cached is not None:
+        cached = store.get_cached_verification(audit_key if run_lean else cache_key)
+        if run_lean and cached is None:
+            cached = store.get_cached_verification(cache_key)
+        if cached is not None and (not run_lean or cached["result"]["lean_verified"]):
             res = dict(cached["result"])
             # Always preserve the CURRENT request's input_source provenance!
             res["input_source"] = input_source
@@ -199,7 +202,7 @@ def verify_b75(
 
     if store is not None:
         store.put_cached_verification(
-            cache_key=cache_key,
+            cache_key=audit_key if lean_verified else cache_key,
             rule_id="B75",
             rule_version=B75_RULE_VERSION,
             normalized_inputs=norm,

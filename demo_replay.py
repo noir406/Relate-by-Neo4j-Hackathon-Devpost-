@@ -2,6 +2,7 @@
 """3 replayable end-to-end scenarios verifying Milestone 1 & Milestone 2 readiness on real Neo4j Relate (.rl)."""
 from __future__ import annotations
 
+import argparse
 import os
 import tempfile
 
@@ -9,6 +10,9 @@ from structmem.api import StructMemService
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--lean", action="store_true", help="Run the numerical replay with a local Lean audit")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="structmem_replay_") as td:
         user_a_db = os.path.join(td, "user_a.rl")
         user_b_db = os.path.join(td, "user_b.rl")
@@ -57,7 +61,7 @@ def main() -> None:
 
         # Close Session 1 completely, reopen in Session 2
         svc_s1.close()
-        svc_s2 = StructMemService(db_path=user_a_db, user_id="user_a", include_synthetic_demo=False)
+        svc_s2 = StructMemService(db_path=user_a_db, user_id="user_a", include_synthetic_demo=False, run_lean=args.lean)
 
         proposal = (
             "New Proposal: A cross-border electronics distributor keeps order volume unchanged, "
@@ -93,9 +97,10 @@ def main() -> None:
         print(f"  Smokescreen /search -> routed={recall_smoke['route']['mechanism_id']}, confusable={[c['confusable_id'] for c in recall_smoke['confusable_comparisons']]}")
 
         # ------------------------------------------------------------------
-        # REPLAY 3: Single-input flip on B75 (Base-Rate Fallacy: tp vs fp) + real Lean 4 check
+        # REPLAY 3: Single-input flip on B75 (Base-Rate Fallacy: tp vs fp)
         # ------------------------------------------------------------------
-        print("\n[REPLAY 3] B75 Base-Rate Screening Single-Input Flip + Cache + Real Lean 4 Check")
+        audit = " + Lean audit" if args.lean else ""
+        print(f"\n[REPLAY 3] B75 Base-Rate Screening Single-Input Flip + Cache{audit}")
         v_holds = svc_s2.verify(
             "B75",
             {"total": 10000, "actual_pos": 10, "sensitivity": 1.0, "fpr": 0.01},

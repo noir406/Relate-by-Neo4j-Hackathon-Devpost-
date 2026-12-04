@@ -8,6 +8,7 @@ import re
 import time
 from typing import Any
 
+from .liability import assess_payment_liability
 from .llm_client import OpenAICompatClient, extract_json_object
 from .store import RelateMemoryStore
 from .verify import verify_b75
@@ -82,7 +83,15 @@ def extract_event_facts(query: str, llm: OpenAICompatClient | None = None) -> di
         try:
             sys_prompt = (
                 "Extract ONLY explicit factual cues from the incoming event/proposal. Do NOT invent missing facts.\n"
-                'Return ONLY JSON: {"active_summary":"","cash_or_benefit_holder":"","loss_or_liability_bearer":"","scale_or_risk_change":"","missing_or_unclear":[]}'
+                "For commercial allocation, extract the named entities receiving buyer payment or retaining the core "
+                "margin, and the named entities with actual refund, delivery or default liability. Include the payment "
+                "recipient among the refund obligors if it is directly or jointly liable. Use the same party wording for "
+                "the same entity and verbatim source quotes containing the party you cite. Exclude proposed alternatives, "
+                "negated obligations and roles still unclear. Leave doubtful role lists empty.\n"
+                'Return ONLY JSON: {"active_summary":"","cash_or_benefit_holder":"","loss_or_liability_bearer":"",'
+                '"scale_or_risk_change":"","missing_or_unclear":[],'
+                '"liability_roles":{"payment_recipients":[{"party":"","quote":""}],'
+                '"refund_obligors":[{"party":"","quote":""}]}}'
             )
             txt, dt, cached = llm.chat(
                 [{"role": "system", "content": sys_prompt}, {"role": "user", "content": focus}],
@@ -147,7 +156,7 @@ def propose_candidate_mechanisms(
                 'Output ONLY JSON: {"candidates":[{"mechanism_id":"Bxx","score":0.9,"reason":"<=20 words"}]}\n\n'
                 + catalog
             )
-            usr_prompt = f"<event>\n{query}\n</event>\nReturn ONLY JSON."
+            usr_prompt = f"<event>\n{_extract_focus_segment(query)}\n</event>\nReturn ONLY JSON."
             txt, dt, cached = llm.chat(
                 [{"role": "system", "content": sys_prompt}, {"role": "user", "content": usr_prompt}],
                 model=llm.fast_model,
@@ -222,7 +231,7 @@ def propose_candidate_mechanisms(
 
 
 def _check_evolves_triggers(evolves_edges: list[dict[str, Any]], query_focus: str) -> list[dict[str, Any]]:
-    """Box L: Actively check each directed EVOLVES_TO edge's trigger against the incoming event text."""
+    """Surface directional checks; wording overlap only nominates a trigger for review."""
     focus_tokens = set(re.findall(r"[a-z0-9_]{4,}|[\u4e00-\u9fff]{2}", (query_focus or "").lower()))
     stop = {"that", "this", "with", "from", "into", "their", "while", "when", "during", "after", "which"}
     focus_tokens -= stop
@@ -231,15 +240,10 @@ def _check_evolves_triggers(evolves_edges: list[dict[str, Any]], query_focus: st
     for e in evolves_edges:
         trig_tokens = set(re.findall(r"[a-z0-9_]{4,}|[\u4e00-\u9fff]{2}", (e.get("trigger") or "").lower())) - stop
         overlap = sorted(focus_tokens & trig_tokens)
-        status = "matched" if len(overlap) >= 2 else "unverified_check_needed"
         item = dict(e)
-        item["trigger_status"] = status
+        item["trigger_status"] = "unverified_check_needed"
         item["matched_cues"] = overlap[:6]
-        item["check_question"] = (
-            f"Trigger evidence found ({', '.join(overlap[:4])}); verify risk of evolving to {e['to_id']} ({e['to_name']})."
-            if status == "matched"
-            else f"Unverified evolution trigger toward {e['to_id']} ({e['to_name']}): check whether '{e['trigger']}' applies."
-        )
+        item["check_question"] = f"Check whether this trigger applies before considering {e['to_id']}: {e['trigger']}"
         checked.append(item)
     return checked
 
@@ -252,6 +256,7 @@ def build_assembled_context(result: dict[str, Any], target_tier: str) -> str:
     hops = result.get("conditional_next_steps") or []
     qs = result.get("missing_evidence_questions") or []
     ver = result.get("numerical_verification")
+    review = result.get("payment_liability_review")
 
     lines: list[str] = []
     if target_tier == "fast":
@@ -266,6 +271,11 @@ def build_assembled_context(result: dict[str, Any], target_tier: str) -> str:
 
     if mech:
         lines.append(f"\nCandidate Mechanism: {mech['id']} — {mech['name']}\nSummary: {mech['summary']}")
+    if review and (review["payment_recipients"] or review["refund_obligors"]):
+        lines.append(f"\nPayment and Refund Allocation: {review['status']}")
+        for role in ("payment_recipients", "refund_obligors"):
+            for item in review[role]:
+                lines.append(f"- {role}: {item['party']} — {item['quote']}")
     if mems:
         lines.append("\nRecalled Past Postmortems (Verbatim):")
         for m in mems[:3]:
@@ -280,7 +290,7 @@ def build_assembled_context(result: dict[str, Any], target_tier: str) -> str:
     if hops:
         lines.append("\nDirected Conditional Next Steps (EVOLVES_TO):")
         for h in hops:
-            lines.append(f"- -> {h['to_id']} ({h['to_name']}, p={h['prob']}, trigger={h['trigger_status']}): {h['trigger']}")
+            lines.append(f"- {h['check_question']}")
     if ver:
         lines.append(
             f"\nNumerical Rule Check ({ver['rule_id']} {ver.get('rule_version','')}): "
@@ -312,25 +322,58 @@ def search_memory(
     target_tier: str = "strong",
     max_next_hops: int = 3,
     llm: OpenAICompatClient | None = None,
-    run_lean: bool = True,
+    run_lean: bool = False,
 ) -> dict[str, Any]:
     """Full Q -> R -> L (+ V) -> P -> F/S search pipeline."""
     event_facts = extract_event_facts(query, llm=llm)
-    route = propose_candidate_mechanisms(store, query, explicit_mechanism_id=mechanism_id, llm=llm)
+    focus = _extract_focus_segment(query)
+    review = assess_payment_liability(focus, event_facts.get("liability_roles"))
+    explicit = bool(mechanism_id and store.get_mechanism(mechanism_id))
+    has_payment_evidence = bool(review["payment_recipients"] or review["refund_obligors"])
+    review_in_progress = has_payment_evidence or review["method"] == "conflicting_evidence"
+    if not explicit and review_in_progress and store.get_mechanism("B37a"):
+        status = review["status"]
+        reasons = {
+            "separated": "The text assigns payment and refund or delivery liability to different entities.",
+            "retained": "The payment recipient also bears the quoted obligation.",
+            "unclear": "The payment and refund obligations need clarification.",
+        }
+        reason = reasons[status]
+        candidates = [{"mechanism_id": "B37a", "score": 1.0, "reason": reason}] if status == "separated" else []
+        route = {
+            "mechanism_id": "B37a" if candidates else None,
+            "candidates": candidates,
+            "method": review["method"],
+            "reason": reason,
+            "latency_sec": event_facts.get("latency_sec", 0.0),
+        }
+    else:
+        route = propose_candidate_mechanisms(store, query, explicit_mechanism_id=mechanism_id, llm=llm)
+
+    considered_b37a = any(c["mechanism_id"] == "B37a" for c in route["candidates"])
+    if not explicit and considered_b37a and review["status"] != "separated":
+        remaining = [c for c in route["candidates"] if c["mechanism_id"] != "B37a"]
+        route["candidates"] = remaining
+        route["mechanism_id"] = remaining[0]["mechanism_id"] if remaining else None
+        route["reason"] = remaining[0]["reason"] if remaining else "Payment allocation does not establish B37a."
     mid = route["mechanism_id"]
 
     if not mid:
+        questions = []
+        if (considered_b37a or review_in_progress) and review["question"]:
+            questions.append(review["question"])
+        elif review["status"] != "retained":
+            questions.append("No existing seed mechanism matched with confidence; use the case facts or save a PendingCandidate.")
         out = {
             "query": query,
             "event_facts": event_facts,
+            "payment_liability_review": review,
             "route": route,
             "mechanism": None,
             "recalled_memories": [],
             "confusable_comparisons": [],
             "conditional_next_steps": [],
-            "missing_evidence_questions": [
-                "No existing seed mechanism matched with confidence; proceed with direct fact analysis or save a PendingCandidate."
-            ],
+            "missing_evidence_questions": questions,
             "numerical_verification": None,
             "target_tier": target_tier,
             "context_policy": "OUT_OF_GRAPH_ALLOWED: Do not force-fit this event into an unrelated seed mechanism.",
@@ -340,15 +383,18 @@ def search_memory(
 
     ctx = store.query_mechanism_context(mid, max_next_hops=max_next_hops)
     mech = ctx["mechanism"]
-    checked_hops = _check_evolves_triggers(ctx["evolves_to"], _extract_focus_segment(query))
+    checked_hops = _check_evolves_triggers(ctx["evolves_to"], focus)
 
     questions: list[str] = []
-    if mech:
+    if mid == "B37a" and review["question"]:
+        questions.append(review["question"])
+    elif mid != "B37a" and mech:
         questions.extend(mech.get("required_evidence") or [])
     for cp in ctx["confusable"]:
         if cp.get("separator_question"):
             questions.append(cp["separator_question"])
-    for mem in ctx["memories"]:
+    memories = ctx["memories"] if mid != "B37a" or review["status"] == "separated" else []
+    for mem in memories:
         if mem.get("changed_clause"):
             questions.append(
                 f"Past lesson ({mem['id']}) added clause: {mem['changed_clause']} — Is this present in the new proposal?"
@@ -373,9 +419,10 @@ def search_memory(
     out = {
         "query": query,
         "event_facts": event_facts,
+        "payment_liability_review": review,
         "route": route,
         "mechanism": mech,
-        "recalled_memories": ctx["memories"],
+        "recalled_memories": memories,
         "confusable_comparisons": ctx["confusable"],
         "conditional_next_steps": checked_hops,
         "missing_evidence_questions": questions,

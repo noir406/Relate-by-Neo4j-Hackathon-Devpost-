@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from unittest.mock import patch
 
 from structmem.api import StructMemService
 
@@ -157,6 +158,34 @@ class TestMilestone1Acceptance(unittest.TestCase):
             self.assertTrue(r_refuted["lean_verified"])
         svc.close()
 
+    def test_numeric_cache_does_not_block_a_later_audit(self):
+        svc = StructMemService(db_path=self.user_a_db, user_id="user_a")
+        self.addCleanup(svc.close)
+        slots = {"tp": 10, "fp": 20}
+        with patch("structmem.verify._run_real_lean_b75", return_value=(True, "checked Lean witness")) as compile_lean:
+            self.assertFalse(svc.verify("B75", slots)["lean_verified"])
+            compile_lean.assert_not_called()
+            svc.run_lean = True
+            first_audit = svc.verify("B75", slots, input_source="audit://first")
+            self.assertTrue(first_audit["lean_verified"])
+            self.assertFalse(first_audit["cache_hit"])
+            second_audit = svc.verify("B75", slots, input_source="audit://second")
+            self.assertTrue(second_audit["cache_hit"])
+            self.assertEqual(second_audit["input_source"], "audit://second")
+            compile_lean.assert_called_once()
+
+    def test_missing_refund_role_asks_for_evidence_before_routing(self):
+        svc = StructMemService(db_path=self.user_a_db, user_id="user_a", include_synthetic_demo=True)
+        self.addCleanup(svc.close)
+        query = "The marketplace collects buyer deposits. The draft may assign the refund to its supplier."
+        with patch("structmem.recall.propose_candidate_mechanisms") as propose:
+            result = svc.search(query)
+            propose.assert_not_called()
+        self.assertIsNone(result["route"]["mechanism_id"])
+        self.assertEqual(result["recalled_memories"], [])
+        self.assertEqual(result["payment_liability_review"]["status"], "unclear")
+        self.assertIn("Which named entity has the refund obligation", result["missing_evidence_questions"][0])
+
     def test_box_b_raw_text_auto_extraction_and_box_r_l_p_flow(self):
         svc = StructMemService(db_path=self.user_a_db, user_id="user_a", include_synthetic_demo=False)
 
@@ -185,19 +214,18 @@ class TestMilestone1Acceptance(unittest.TestCase):
         self.assertGreaterEqual(len(r_inc["missing_fields"]), 2)
 
         # Box R + L + P -> F/S: search returns event_facts, candidate_mechanisms, EVOLVES_TO trigger_status, and assembled_context
-        res_fast = svc.search(
-            "New Proposal: Parent spins up local subsidiaries to separate upfront collection from refund claims.",
-            target_tier="fast",
+        proposal = (
+            "New Proposal: The parent collects upfront payments. Refund liability stays in a local subsidiary. "
+            "The counterparty did not spin up any nominal local subsidiaries to separate upfront collection from refund claims."
         )
-        res_strong = svc.search(
-            "New Proposal: Parent spins up local subsidiaries to separate upfront collection from refund claims.",
-            target_tier="strong",
-        )
+        res_fast = svc.search(proposal, target_tier="fast")
+        res_strong = svc.search(proposal, target_tier="strong")
         self.assertIn("benefit_holder_cues", res_fast["event_facts"])
         self.assertGreaterEqual(len(res_fast["route"]["candidates"]), 1)
-        # EVOLVES_TO B37a -> B17b trigger mentions local subsidiaries / upfront collection / refund claims -> matched!
+        # Wording overlap, even in a negated sentence, leaves the directed edge conditional.
         b17b_hop = [h for h in res_fast["conditional_next_steps"] if h["to_id"] == "B17b"][0]
-        self.assertEqual(b17b_hop["trigger_status"], "matched")
+        self.assertGreaterEqual(len(b17b_hop["matched_cues"]), 2)
+        self.assertEqual(b17b_hop["trigger_status"], "unverified_check_needed")
         self.assertIn("FAST_MODEL_DIRECT_ANCHOR", res_fast["assembled_context"])
         self.assertIn("STRONG_MODEL_EVIDENCE_ONLY", res_strong["assembled_context"])
         svc.close()

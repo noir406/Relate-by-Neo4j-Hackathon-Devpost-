@@ -23,11 +23,11 @@ flowchart TD
     B --> C{"Admission Control\nComplete fields · Grounded mechanism · Same-scenario dedup"}
     C -->|Missing info or existing ID| D["Return needs_info or existing memory_id"]
     C -->|Passed| G[("User's local Neo4j Relate .rl\nMechanisms · Private Memories · Verification Cache")]
-    Q["New Proposal · POST /search"] --> R["Route active event to candidate mechanism\n(Optional BYOK LLM or deterministic offline router)"]
+    Q["New Proposal · POST /search"] --> R["Check who receives payment and bears refund liability\nUse verbatim evidence or ask for the missing role"]
     R --> L["Cypher 25 query in current user's .rl\nRecall quotes · Compare CONFUSABLE_WITH · Check EVOLVES_TO triggers"]
     G --> L
     L --> P["Return verbatim quotes, boundary checks & missing-evidence questions"]
-    L -->|Numerical rule B75| V["Exact tp vs fp check (+ real Lean 4 when installed)\nVersioned cache · Preserves current input_source"]
+    L -->|Numerical rule B75| V["Exact tp vs fp check (Lean audit is opt-in)\nVersioned cache · Preserves current input_source"]
     V --> P
     P --> F["Fast models: cite high-confidence past lessons directly"]
     P --> S["Strong models: receive quotes & boundaries, choose whether to cite"]
@@ -41,11 +41,11 @@ flowchart TD
 - **Three distinct graph relationships**:
   1. `(:PersonalMemory)-[:ANCHORED_TO {evidence_basis}]->(:Mechanism)`: Links verbatim postmortems (`raw_text`, `source`, `fact`, `trigger_condition`, `outcome_or_verdict`, `changed_clause`) to structural mechanisms. Out-of-graph user paths can be stored cleanly as `(:PendingCandidate)` without forcing a match.
   2. `(:Mechanism)-[:CONFUSABLE_WITH {shared_surface, source_required_evidence, target_required_evidence, separator_question}]->(:Mechanism)`: Forward and reverse queries explicitly compare the required evidence of both mechanisms.
-  3. `(:Mechanism)-[:EVOLVES_TO {prob, trigger, evidence_note}]->(:Mechanism)`: Strictly directed conditional next steps; only edges with non-empty triggers are loaded.
+  3. `(:Mechanism)-[:EVOLVES_TO {prob, trigger, evidence_note}]->(:Mechanism)`: Directed questions about possible next steps. Matching wording helps a reviewer find the relevant condition to check.
 - **Numerical Verification (`B75` implemented first)**:
   - `B75` (`AbstractMap.B75_FalsePositivesDominate`): exact rational comparison of true-positive count (`tp`) vs false-positive count (`fp`). Missing parameters return `CONDITIONAL` with exact `missing_slots`.
   - Versioned cache (`VerificationCache` node in Relate) reuses computation **only** when `(rule_id, rule_version, normalized_inputs)` match, while always preserving the current request's `input_source`.
-  - **Honest Lean 4 witnesses**: A `lean_witness` is attached **only** when a real local `lean` binary compiles the theorem with exit code `0` (`lean_verified: true`). Otherwise `lean_verified: false, lean_witness: null`.
+  - **Lean 4 audit**: Use `python server.py --lean` to request Lean for numeric checks. The audit uses a separate witness cache. Only a successful local compile yields `lean_verified: true` and a witness.
   - `B76` (Simpson's Reversal) and `B78` (Discrete Ergodicity Breaking, where probability sum = 1 is an input check) are declared with accurate metadata in the public seed for Milestone 2 expansion.
 
 ---
@@ -66,10 +66,17 @@ python demo_replay.py
 # 3. Start the local server (/add, /search, /verify, /graph/stats) & web UI
 python server.py --port 8765 --demo-seed
 # Open http://127.0.0.1:8765
+
+# 4. Compare payment/refund decisions on six synthetic scenario groups
+python eval_contract_review.py
+# Optional model-backed extraction against the same fixtures
+python eval_contract_review.py --env-file .env
 ```
 
 ### Optional BYOK LLM Configuration
 Copy `.env.example` to `.env` and set any OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). Only the minimal text needed for the routing step is sent to the LLM. Without an API key, offline mode still runs against the real Neo4j Relate `.rl` database with a fixed deterministic router for reproducible replay.
+
+The payment/refund workflow shows quoted party roles from the current proposal. It recalls a risk-transfer case when the evidence assigns payment and liability to different parties. If one role is unclear, it asks who bears that obligation. The synthetic replay checks wording changes, responsibility changes, and missing terms. Its cases measure retrieval and evidence handling. A reviewer study is needed to measure contracts improved in practice.
 
 ---
 
