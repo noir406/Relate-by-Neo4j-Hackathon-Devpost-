@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets & local configs
+.env
+.env.*
+!.env.example
+
+# Local Relate DB files & caches
+*.rl
+*.rl-*
+.cache/
+data/*.rl
