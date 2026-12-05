@@ -17,7 +17,7 @@ from pathlib import Path
 import time
 
 from structmem.api import StructMemService
-from structmem.llm_client import OpenAICompatClient
+from structmem.llm_client import OpenAICompatClient, load_dotenv
 from structmem.vectors import GraphTfIdfEmbedder, SentenceTransformerEmbedder, TextEmbedder
 
 
@@ -109,25 +109,12 @@ CASES = [
 ]
 
 
-def load_sandbox_deepseek_client(cfg_path: Path) -> OpenAICompatClient | None:
-    if not cfg_path.is_file():
+def load_env_llm_client(env_file: Path | None) -> OpenAICompatClient | None:
+    if not env_file or not env_file.is_file():
         return None
-    cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-    llm_cfg = cfg.get("llm") or {}
-    base_url = str(llm_cfg.get("base_url") or "")
-    api_key = str(llm_cfg.get("api_key") or "")
-    model = str(llm_cfg.get("hop_model") or llm_cfg.get("model") or "deepseek-chat")
-    if not api_key or "codex" in model.lower():
-        return None
-    return OpenAICompatClient(
-        base_url=base_url,
-        api_key=api_key,
-        fast_model=model,
-        strong_model=model,
-        disable_thinking=True,
-        cache_dir=None,
-        timeout_sec=30.0,
-    )
+    load_dotenv(str(env_file))
+    client = OpenAICompatClient(disable_thinking=True, cache_dir=None, timeout_sec=30.0)
+    return client if client.enabled else None
 
 
 def eval_arm(name: str, llm: OpenAICompatClient | None, embedder: TextEmbedder | None = None) -> dict:
@@ -176,7 +163,7 @@ def eval_arm(name: str, llm: OpenAICompatClient | None, embedder: TextEmbedder |
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sandbox-cfg", type=Path, default=Path(r"sandbox_config.example.json"))
+    parser.add_argument("--env-file", type=Path, help="Optional .env file for OpenAI-compatible BYOK LLM routing.")
     parser.add_argument("--offline-only", action="store_true")
     parser.add_argument("--vector-tfidf", action="store_true", help="Also benchmark Cypher 25 relate.Vector with collision-free GraphTfIdfEmbedder.")
     parser.add_argument("--vector-st-model", type=str, default="", help="Optional local sentence-transformers model name.")
@@ -199,13 +186,13 @@ def main() -> None:
         vs = eval_arm(f"offline_relate_vector ({args.vector_st_model})", None, embedder=st_emb)
         print(json.dumps(vs, ensure_ascii=False, indent=2))
 
-    if not args.offline_only:
-        llm = load_sandbox_deepseek_client(args.sandbox_cfg)
+    if not args.offline_only and args.env_file:
+        llm = load_env_llm_client(args.env_file)
         if llm:
             live = eval_arm(f"live_llm ({llm.fast_model})", llm)
             print(json.dumps(live, ensure_ascii=False, indent=2))
         else:
-            print("No safe non-codex LLM config found; skipped live arm.")
+            print("No active BYOK LLM credentials found in env file; skipped live arm.")
 
 
 if __name__ == "__main__":

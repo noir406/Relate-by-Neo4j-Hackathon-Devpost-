@@ -34,6 +34,7 @@ def _find_lean_bin() -> str:
         os.path.join(os.environ.get("ELAN_HOME", ""), "bin", "lean.exe"),
         os.path.join(os.environ.get("ELAN_HOME", ""), "bin", "lean"),
         os.path.join(os.path.expanduser("~"), ".elan", "bin", "lean.exe"),
+        os.path.join(os.path.expanduser("~"), ".elan", "bin", "lean"),
     ):
         if cand and os.path.isfile(cand):
             return cand
