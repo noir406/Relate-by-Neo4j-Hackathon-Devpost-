@@ -4,6 +4,7 @@ directional CONFUSABLE_WITH comparison, and tiered fast/strong context packaging
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Any
@@ -12,7 +13,8 @@ from .evolution import check_edges, confirmed_paths
 from .liability import assess_payment_liability
 from .llm_client import OpenAICompatClient, extract_json_object
 from .store import RelateMemoryStore
-from .verify import verify_rule
+from .vectors import TextEmbedder, tokenize_stems
+from .verify import extract_b75_slots_from_text, verify_rule
 
 
 def _extract_focus_segment(query: str) -> str:
@@ -81,6 +83,7 @@ def propose_candidate_mechanisms(
     query: str,
     explicit_mechanism_id: str | None = None,
     llm: OpenAICompatClient | None = None,
+    embedder: TextEmbedder | None = None,
     top_k: int = 2,
 ) -> dict[str, Any]:
     """Box R (Part 2): Propose ranked candidate mechanisms (or empty list when out-of-graph)."""
@@ -172,6 +175,58 @@ def propose_candidate_mechanisms(
         {"mechanism_id": mid, "score": round(min(1.0, cnt / 3.0), 2), "reason": f"Matched cues: {matched[:4]}"}
         for cnt, mid, matched in scored[:top_k]
     ]
+    if not cands and embedder is not None:
+        vec_hits = store.hybrid_vector_graph_search(focus, embedder=embedder, top_k=top_k)
+        if vec_hits:
+            cands = [
+                {
+                    "mechanism_id": h["mechanism_id"],
+                    "score": h["cosine_sim"],
+                    "reason": f"Relate Cypher 25 vector.similarity.cosine={h['cosine_sim']} ({h['embedder']})",
+                }
+                for h in vec_hits
+            ]
+            return {
+                "mechanism_id": cands[0]["mechanism_id"],
+                "candidates": cands,
+                "method": f"relate_vector_hybrid:{embedder.name}",
+                "reason": cands[0]["reason"],
+                "latency_sec": round(time.time() - t0, 4),
+            }
+
+    if not cands and store.pack.get("id") == "analogy-smokescreen":
+        q_tokens = set(tokenize_stems(focus))
+        if q_tokens:
+            mems_by_mid: dict[str, list[str]] = {}
+            for pm in store.list_memories():
+                mid_k = str(pm.get("mechanism_id") or "")
+                if mid_k:
+                    mems_by_mid.setdefault(mid_k, []).append(
+                        f"{pm.get('title', '')} {pm.get('fact', '')} {pm.get('trigger_condition', '')}"
+                    )
+            docs: list[tuple[str, set[str]]] = []
+            df: dict[str, int] = {}
+            for m in mechanisms:
+                blob = f"{m['name']} {m['summary']} {' '.join(m.get('required_evidence') or [])} {' '.join(mems_by_mid.get(m['id'], []))}"
+                dtoks = set(tokenize_stems(blob))
+                docs.append((m["id"], dtoks))
+                for t in dtoks:
+                    df[t] = df.get(t, 0) + 1
+            n_docs = max(len(docs), 1)
+            idf_hits: list[tuple[float, int, str, list[str]]] = []
+            for mid_k, dtoks in docs:
+                ov = sorted(q_tokens & dtoks)
+                if len(ov) < 3:
+                    continue
+                idf_score = sum(math.log((n_docs + 1.0) / (df.get(t, 1) + 0.5)) + 0.5 for t in ov)
+                if idf_score >= 6.0:
+                    idf_hits.append((round(idf_score, 3), len(ov), mid_k, ov))
+            idf_hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            cands = [
+                {"mechanism_id": mid_k, "score": round(min(0.85, sc / 14.0), 2), "reason": f"Graph IDF stemmed match ({cnt} stems): {ov[:4]}"}
+                for sc, cnt, mid_k, ov in idf_hits[:top_k]
+            ]
+
     if not cands:
         tokens = set(re.findall(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2}", focus))
         lex_hits = []
@@ -283,6 +338,7 @@ def search_memory(
     target_tier: str = "strong",
     max_next_hops: int = 3,
     llm: OpenAICompatClient | None = None,
+    embedder: TextEmbedder | None = None,
     run_lean: bool = False,
     condition_evidence: dict[str, Any] | None = None,
     axiom_id: str | None = None,
@@ -313,7 +369,9 @@ def search_memory(
             "latency_sec": event_facts.get("latency_sec", 0.0),
         }
     else:
-        route = propose_candidate_mechanisms(store, query, explicit_mechanism_id=mechanism_id, llm=llm)
+        route = propose_candidate_mechanisms(
+            store, query, explicit_mechanism_id=mechanism_id, llm=llm, embedder=embedder
+        )
 
     considered_payment_risk = any(c["mechanism_id"] == payment_id for c in route["candidates"])
     if not explicit and considered_payment_risk and review["status"] != "separated":
@@ -376,7 +434,14 @@ def search_memory(
     rule_id = axiom_id or (attached[0]["id"] if len(attached) == 1 else None)
     if not rule_id and axiom_inputs is not None and store.pack.get("id") == "public-demo":
         rule_id = "B75"  # Existing callers may submit screening slots without a rule ID.
-    verification = verify_rule(store, rule_id, axiom_inputs, input_source, run_lean) if rule_id else None
+    eff_slots = axiom_inputs
+    eff_source = input_source
+    if rule_id == "B75" and eff_slots is None:
+        auto_slots = extract_b75_slots_from_text(query)
+        if auto_slots is not None:
+            eff_slots = auto_slots
+            eff_source = f"{input_source}#offline_b75_extract"
+    verification = verify_rule(store, rule_id, eff_slots, eff_source, run_lean) if rule_id else None
 
     context_policy = (
         "FAST_MODEL_POLICY: May directly cite verified past memories and numerical verification outputs."

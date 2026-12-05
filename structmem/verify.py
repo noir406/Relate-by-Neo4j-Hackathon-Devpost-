@@ -13,8 +13,9 @@ from __future__ import annotations
 from fractions import Fraction
 import hashlib
 import json
-from math import lcm, prod
+from math import gcd, lcm, prod
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -25,12 +26,45 @@ from .store import RelateMemoryStore
 B75_RULE_VERSION = "b75-v1.0"
 
 
+def _find_lean_bin() -> str:
+    p = shutil.which("lean")
+    if p:
+        return p
+    for cand in (
+        os.path.join(os.environ.get("ELAN_HOME", ""), "bin", "lean.exe"),
+        os.path.join(os.environ.get("ELAN_HOME", ""), "bin", "lean"),
+        os.path.join(os.path.expanduser("~"), ".elan", "bin", "lean.exe"),
+    ):
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _compile_lean_code(code: str, timeout_sec: int = 30) -> tuple[bool, str | None]:
+    lean_bin = _find_lean_bin()
+    if not lean_bin or not code.strip():
+        return False, None
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".lean", encoding="utf-8", delete=False) as tf:
+            tf.write(code)
+            tmp_path = tf.name
+        proc = subprocess.run([lean_bin, tmp_path], capture_output=True, timeout=timeout_sec)
+        if proc.returncode == 0 and "sorry" not in code:
+            return True, code.strip()
+        return False, None
+    except Exception:
+        return False, None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def _run_real_lean_b75(tp: int, fp: int, holds: bool) -> tuple[bool, str | None]:
     """Run real local Lean 4 compiler on a self-contained B75 theorem; returns (verified, witness)."""
-    lean_bin = shutil.which("lean")
-    if not lean_bin:
-        return False, None
-
     if holds:
         code = (
             "def B75_FalsePositivesDominate (tp fp : Nat) : Prop := fp > tp\n"
@@ -45,24 +79,142 @@ def _run_real_lean_b75(tp: int, fp: int, holds: bool) -> tuple[bool, str | None]
             "  unfold B75_FalsePositivesDominate\n"
             "  omega\n"
         )
+    return _compile_lean_code(code)
 
-    tmp_path = None
+
+def _run_real_lean_b76(a1: int, na1: int, a2: int, na2: int, b1: int, nb1: int, b2: int, nb2: int, holds: bool) -> tuple[bool, str | None]:
+    header = (
+        "def B76_SimpsonReversal (a1 na1 a2 na2 b1 nb1 b2 nb2 : Nat) : Prop :=\n"
+        "  (a1 * nb1 > b1 * na1 ∧ a2 * nb2 > b2 * na2 ∧ (a1 + a2) * (nb1 + nb2) < (b1 + b2) * (na1 + na2)) ∨\n"
+        "  (b1 * na1 > a1 * nb1 ∧ b2 * na2 > a2 * nb2 ∧ (b1 + b2) * (na1 + na2) < (a1 + a2) * (nb1 + nb2))\n"
+    )
+    name, prop = (
+        ("b76_instance_holds", f"B76_SimpsonReversal {a1} {na1} {a2} {na2} {b1} {nb1} {b2} {nb2}")
+        if holds
+        else ("b76_instance_refuted", f"¬ B76_SimpsonReversal {a1} {na1} {a2} {na2} {b1} {nb1} {b2} {nb2}")
+    )
+    code = f"{header}theorem {name} : {prop} := by\n  unfold B76_SimpsonReversal\n  decide\n"
+    return _compile_lean_code(code)
+
+
+def _run_real_lean_b78(pairs: list[tuple[Fraction, Fraction]], holds: bool) -> tuple[bool, str | None]:
+    raw_pden = lcm(*(p.denominator for p, _ in pairs))
+    p_nums = [int(p * raw_pden) for p, _ in pairs]
+    gp = gcd(*p_nums, raw_pden)
+    p_nums = [x // gp for x in p_nums]
+    p_den = raw_pden // gp
+    if p_den > 100:
+        return False, None
+    raw_mden = lcm(*(m.denominator for _, m in pairs))
+    m_nums = [int(m * raw_mden) for _, m in pairs]
+    gm = gcd(*m_nums, raw_mden)
+    m_nums = [x // gm for x in m_nums]
+    m_den = raw_mden // gm
+    os_str = ", ".join(f"({pn}, {mn})" for pn, mn in zip(p_nums, m_nums))
+    header = (
+        "def discreteProbSum (os : List (Nat × Nat)) : Nat := os.foldl (fun acc x => acc + x.1) 0\n"
+        "def discreteEnsSum (os : List (Nat × Nat)) : Nat := os.foldl (fun acc x => acc + x.1 * x.2) 0\n"
+        "def discreteCycleProd (os : List (Nat × Nat)) : Nat := os.foldl (fun acc x => acc * (x.2 ^ x.1)) 1\n"
+        "def B78_DiscreteErgodicityBreaking (os : List (Nat × Nat)) (pDen mDen : Nat) : Prop :=\n"
+        "  discreteProbSum os = pDen ∧ discreteEnsSum os > pDen * mDen ∧ discreteCycleProd os < mDen ^ pDen\n"
+    )
+    name, prop = (
+        ("b78_instance_holds", f"B78_DiscreteErgodicityBreaking [{os_str}] {p_den} {m_den}")
+        if holds
+        else ("b78_instance_refuted", f"¬ B78_DiscreteErgodicityBreaking [{os_str}] {p_den} {m_den}")
+    )
+    code = (
+        f"{header}theorem {name} : {prop} := by\n"
+        "  unfold B78_DiscreteErgodicityBreaking discreteProbSum discreteEnsSum discreteCycleProd\n"
+        "  decide\n"
+    )
+    return _compile_lean_code(code)
+
+
+def _parse_rate_token(num_str: str, is_pct: bool) -> str | None:
     try:
-        with tempfile.NamedTemporaryFile("w", suffix=".lean", encoding="utf-8", delete=False) as tf:
-            tf.write(code)
-            tmp_path = tf.name
-        proc = subprocess.run([lean_bin, tmp_path], capture_output=True, timeout=30)
-        if proc.returncode == 0:
-            return True, code.strip()
-        return False, None
+        val = Fraction(num_str.replace(",", "").strip())
     except Exception:
-        return False, None
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        return None
+    if is_pct:
+        val = val / 100
+    if not (0 <= val <= 1):
+        return None
+    return str(val)
+
+
+def extract_b75_slots_from_text(text: str) -> dict[str, Any] | None:
+    """Strictly extractive deterministic parser for explicit B75 screening numbers in prose."""
+    low = (text or "").lower()
+    slots: dict[str, Any] = {}
+
+    m_tp = re.search(r"\btp\s*[:=]\s*(\d+)\b", low)
+    m_fp = re.search(r"\bfp\s*[:=]\s*(\d+)\b", low)
+    if m_tp and m_fp:
+        return {"tp": int(m_tp.group(1)), "fp": int(m_fp.group(1))}
+
+    for pat in (
+        r"(\d+(?:\.\d+)?)\s*(%)\s*(?:sensitivity|sensitive|true[- ]?positive(?:\s+rate)?|detection\s+rate)",
+        r"(?:sensitivity|true[- ]?positive\s+rate|detection\s+rate|检出率|灵敏度)\s*(?:of|is|=|:|为)?\s*(\d+(?:\.\d+)?)\s*(%)?",
+    ):
+        m = re.search(pat, low)
+        if m:
+            rate = _parse_rate_token(m.group(1), bool(m.group(2)))
+            if rate is not None:
+                slots["sensitivity"] = rate
+                break
+
+    for pat in (
+        r"(\d+(?:\.\d+)?)\s*(%)\s*(?:false[- ]?positive(?:\s+rate)?|fpr|false[- ]?alarm(?:\s+rate)?)",
+        r"(?:false[- ]?positive(?:\s+rate)?|fpr|false[- ]?alarm(?:\s+rate)?|误报率|假阳性率)\s*(?:of|is|=|:|为)?\s*(\d+(?:\.\d+)?)\s*(%)?",
+    ):
+        m = re.search(pat, low)
+        if m:
+            rate = _parse_rate_token(m.group(1), bool(m.group(2)))
+            if rate is not None:
+                slots["fpr"] = rate
+                break
+
+    m_ratio = re.search(r"\b(\d[\d,]*)\s*(?:in|out of|/)\s*(\d[\d,]*)\b", low)
+    if m_ratio:
+        a = int(m_ratio.group(1).replace(",", ""))
+        t = int(m_ratio.group(2).replace(",", ""))
+        if 0 <= a <= t and t > 0:
+            slots["actual_pos"] = a
+            slots["total"] = t
+
+    if "total" not in slots:
+        m_tot = re.search(r"(?:total|population|sample(?:\s+size)?|out of|总样本|总共)\s*(?:of|is|=|:|为)?\s*(\d[\d,]*)", low)
+        if not m_tot:
+            m_tot = re.search(r"\b(\d[\d,]*)\s*(?:people|patients|users|samples|transactions|cases|人|例)\b", low)
+        if m_tot:
+            slots["total"] = int(m_tot.group(1).replace(",", ""))
+
+    if "actual_pos" not in slots:
+        m_pos = re.search(r"(?:actual[- _]?pos(?:itive)?s?|truly\s+(?:sick|positive|fraudulent)|患病|真阳性)\s*(?:of|is|=|:|为)?\s*(\d[\d,]*)", low)
+        if not m_pos:
+            m_pos = re.search(r"\b(\d[\d,]*)\s*(?:actual\s+positives?|positives?|truly\s+(?:sick|fraudulent)|fraudsters?)\b", low)
+        if m_pos:
+            slots["actual_pos"] = int(m_pos.group(1).replace(",", ""))
+
+    if "actual_pos" not in slots:
+        for pat in (
+            r"(\d+(?:\.\d+)?)\s*(%)\s*(?:base\s+rate|prevalence|incidence|基础概率|患病率)",
+            r"(?:base\s+rate|prevalence|incidence|基础概率|患病率)\s*(?:of|is|=|:|为)?\s*(\d+(?:\.\d+)?)\s*(%)?",
+        ):
+            m = re.search(pat, low)
+            if m:
+                rate_str = _parse_rate_token(m.group(1), bool(m.group(2)))
+                if rate_str is not None:
+                    frac = Fraction(rate_str)
+                    if "total" in slots and (frac * slots["total"]).denominator == 1:
+                        slots["actual_pos"] = int(frac * slots["total"])
+                    else:
+                        slots["actual_pos"] = frac.numerator
+                        slots["total"] = frac.denominator
+                    break
+
+    return slots or None
 
 
 def _normalize_b75_inputs(slots: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str], str | None]:
@@ -237,7 +389,9 @@ def verify_b75(
     return result
 
 
-def _verify_simpson(rule: dict[str, Any], slots: dict[str, Any] | None, input_source: str) -> dict[str, Any]:
+def _verify_simpson(
+    rule: dict[str, Any], slots: dict[str, Any] | None, input_source: str, run_lean: bool = False
+) -> dict[str, Any]:
     """Check stratified direction and its pooled rate exactly from integer counts."""
     result = {
         "rule_id": rule["id"],
@@ -247,7 +401,14 @@ def _verify_simpson(rule: dict[str, Any], slots: dict[str, Any] | None, input_so
         "lean_verified": False,
         "lean_witness": None,
     }
-    strata = (slots or {}).get("strata")
+    s = slots or {}
+    strata = s.get("strata")
+    flat_keys = ("a1", "na1", "a2", "na2", "b1", "nb1", "b2", "nb2")
+    if strata is None and all(k in s for k in flat_keys):
+        strata = [
+            {"a_success": s["a1"], "a_total": s["na1"], "b_success": s["b1"], "b_total": s["nb1"]},
+            {"a_success": s["a2"], "a_total": s["na2"], "b_success": s["b2"], "b_total": s["nb2"]},
+        ]
     if strata is None:
         return dict(result, status="CONDITIONAL", missing_slots=["strata"], reason="Supply success counts and totals for both arms in each stratum.")
     if not isinstance(strata, list) or len(strata) < 2:
@@ -268,6 +429,14 @@ def _verify_simpson(rule: dict[str, Any], slots: dict[str, Any] | None, input_so
     reversal = (all(x > y for x, y in pairs) and a_pooled < b_pooled) or (
         all(x < y for x, y in pairs) and a_pooled > b_pooled
     )
+    lean_verified, lean_witness = (False, None)
+    if run_lean and len(strata) == 2:
+        r0, r1 = strata[0], strata[1]
+        lean_verified, lean_witness = _run_real_lean_b76(
+            r0["a_success"], r0["a_total"], r1["a_success"], r1["a_total"],
+            r0["b_success"], r0["b_total"], r1["b_success"], r1["b_total"],
+            reversal,
+        )
     return dict(
         result,
         status="HOLDS" if reversal else "REFUTED",
@@ -275,6 +444,8 @@ def _verify_simpson(rule: dict[str, Any], slots: dict[str, Any] | None, input_so
         if reversal else "The supplied counts do not show a strict pooled reversal.",
         stratum_rates=[{"a": str(x), "b": str(y)} for x, y in pairs],
         pooled_rates={"a": str(a_pooled), "b": str(b_pooled)},
+        lean_verified=lean_verified,
+        lean_witness=lean_witness if lean_verified else None,
     )
 
 
@@ -290,9 +461,9 @@ def verify_rule(
         if rule["verifier_kind"] == "quantitative_screening":
             return verify_b75(slots, input_source, store, run_lean, rule_id=rule_id, rule_version=rule["rule_version"])
         if rule["verifier_kind"] == "quantitative_simpson":
-            return _verify_simpson(rule, slots, input_source)
+            return _verify_simpson(rule, slots, input_source, run_lean=run_lean)
         if rule["verifier_kind"] == "quantitative_gamble":
-            return _verify_discrete_gamble(rule, slots, input_source)
+            return _verify_discrete_gamble(rule, slots, input_source, run_lean=run_lean)
     return {
         "rule_id": rule_id,
         "rule_version": rule["rule_version"] if rule else None,
@@ -304,7 +475,9 @@ def verify_rule(
     }
 
 
-def _verify_discrete_gamble(rule: dict[str, Any], slots: dict[str, Any] | None, input_source: str) -> dict[str, Any]:
+def _verify_discrete_gamble(
+    rule: dict[str, Any], slots: dict[str, Any] | None, input_source: str, run_lean: bool = False
+) -> dict[str, Any]:
     """Compare the exact population mean and a representative multiplicative path."""
     result = {
         "rule_id": rule["id"],
@@ -328,20 +501,24 @@ def _verify_discrete_gamble(rule: dict[str, Any], slots: dict[str, Any] | None, 
     mean = sum(prob * mult for prob, mult in pairs)
     result["exact_mean_multiplier"] = str(mean)
     if mean <= 1:
-        return dict(result, status="REFUTED", reason="The single-period population mean does not exceed 1.")
+        lean_v, lean_w = _run_real_lean_b78(pairs, False) if run_lean else (False, None)
+        return dict(result, status="REFUTED", reason="The single-period population mean does not exceed 1.", lean_verified=lean_v, lean_witness=lean_w)
     active = [(prob, mult) for prob, mult in pairs if prob]
     if any(mult == 0 for _, mult in active):
-        return dict(result, status="HOLDS", reason="The population mean exceeds 1 and a positive-probability outcome absorbs the path at zero.")
+        lean_v, lean_w = _run_real_lean_b78(pairs, True) if run_lean else (False, None)
+        return dict(result, status="HOLDS", reason="The population mean exceeds 1 and a positive-probability outcome absorbs the path at zero.", lean_verified=lean_v, lean_witness=lean_w)
     cycle = lcm(*(prob.denominator for prob, _ in active))
     powers = [(int(prob * cycle), mult) for prob, mult in active]
-    # Estimate the numerator/denominator size before constructing exact large powers.
     bits = sum(power * (mult.numerator.bit_length() + mult.denominator.bit_length()) for power, mult in powers)
     if bits > 2_000_000:
         return dict(result, status="CONDITIONAL", reason="The exact representative cycle exceeds the verifier's computation budget.")
     decay = prod(mult ** power for power, mult in powers) < 1
+    lean_v, lean_w = _run_real_lean_b78(pairs, decay) if run_lean else (False, None)
     return dict(
         result,
         status="HOLDS" if decay else "REFUTED",
         reason="The population mean exceeds 1 while the representative multiplicative path decays."
         if decay else "The exact representative multiplicative cycle does not decay.",
+        lean_verified=lean_v,
+        lean_witness=lean_w if lean_v else None,
     )

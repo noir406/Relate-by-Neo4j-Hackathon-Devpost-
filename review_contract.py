@@ -28,12 +28,15 @@ EN_QUESTIONS = {
 
 
 def deepseek_client(env_file: Path) -> OpenAICompatClient:
+    """Load an OpenAI-compatible BYOK client from an env file (DeepSeek, OpenAI, or local Ollama)."""
     load_dotenv(str(env_file))
     client = OpenAICompatClient(disable_thinking=True, cache_dir=".cache/prepayment", timeout_sec=25)
     endpoint = urlsplit(client.base_url)
-    if not (client.api_key and client.fast_model in ("deepseek-flash", "deepseek-chat") and endpoint.scheme == "https"
-            and endpoint.hostname == "api.deepseek.com"):
-        raise ValueError("Use the official DeepSeek HTTPS endpoint, a key, and deepseek-flash or deepseek-chat.")
+    is_local = endpoint.hostname in ("127.0.0.1", "localhost")
+    if endpoint.hostname == "api.deepseek.com" and client.fast_model not in ("deepseek-flash", "deepseek-chat"):
+        raise ValueError("On api.deepseek.com, set FAST_MODEL to deepseek-flash or deepseek-chat.")
+    if not is_local and not (client.api_key and endpoint.scheme == "https"):
+        raise ValueError("Use an HTTPS OpenAI-compatible endpoint with LLM_API_KEY, or a local 127.0.0.1 endpoint (e.g. Ollama).")
     return client
 
 

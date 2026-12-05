@@ -9,6 +9,7 @@ from typing import Any
 import relate
 
 from .packs import LEGACY_ROUTES, load_pack, validate_pack
+from .vectors import GraphTfIdfEmbedder, TextEmbedder
 
 
 class RelateMemoryStore:
@@ -304,6 +305,130 @@ class RelateMemoryStore:
             ORDER BY p.created_at DESC
             """
         )
+
+    def get_pack_info(self) -> dict[str, str]:
+        rows = self._rows("MATCH (p:MechanismPack) RETURN p.id AS id, p.version AS version")
+        if rows:
+            return {"id": str(rows[0].get("id") or ""), "version": str(rows[0].get("version") or "")}
+        return dict(self.pack)
+
+    def index_mechanism_vectors(self, embedder: TextEmbedder | None = None) -> dict[str, Any]:
+        """Compute and persist Cypher 25 native `vector(..., FLOAT32)` embeddings on `:Mechanism` nodes inside `.rl`."""
+        emb = embedder if embedder is not None else GraphTfIdfEmbedder()
+        mechs = self.list_mechanisms()
+        mems_by_mid: dict[str, list[str]] = {}
+        for pm in self.list_memories():
+            mid_k = str(pm.get("mechanism_id") or "")
+            if mid_k:
+                mems_by_mid.setdefault(mid_k, []).append(
+                    f"{pm.get('title', '')}. {pm.get('fact', '')} {pm.get('trigger_condition', '')}"
+                )
+
+        doc_texts: list[tuple[str, str]] = []
+        for m in mechs:
+            req_txt = " ".join(m.get("required_evidence") or [])
+            mem_txt = " ".join(mems_by_mid.get(m["id"], []))
+            doc_texts.append((m["id"], f"{m['name']}. {m['summary']} {req_txt} {mem_txt}".strip()))
+
+        if isinstance(emb, GraphTfIdfEmbedder):
+            emb.fit([txt for _, txt in doc_texts])
+            self.db.execute(
+                "MATCH (p:MechanismPack) SET p.tfidf_state_json = $st",
+                {"st": json.dumps(emb.to_state(), ensure_ascii=False)},
+            )
+
+        indexed = 0
+        dim = emb.dim
+        for mid_k, doc_text in doc_texts:
+            vec = emb.embed(doc_text)
+            if not any(vec):
+                vec = [1e-6] + [0.0] * (len(vec) - 1)
+            dim = len(vec)
+            self.db.execute(
+                f"""
+                MATCH (m:Mechanism {{id: $id}})
+                SET m.emb = vector($vec, {int(dim)}, FLOAT32),
+                    m.emb_model = $model,
+                    m.emb_dim = $dim
+                """,
+                {"id": mid_k, "vec": vec, "model": emb.name, "dim": int(dim)},
+            )
+            indexed += 1
+        self.db.commit()
+        return {"indexed": indexed, "model": emb.name, "dim": int(dim)}
+
+    def _restore_tfidf_embedder(self) -> GraphTfIdfEmbedder | None:
+        rows = self._rows(
+            "MATCH (p:MechanismPack) WHERE p.tfidf_state_json IS NOT NULL RETURN p.tfidf_state_json AS st LIMIT 1"
+        )
+        if rows and rows[0].get("st"):
+            return GraphTfIdfEmbedder.from_state(json.loads(rows[0]["st"]))
+        return None
+
+    def hybrid_vector_graph_search(
+        self,
+        query: str,
+        embedder: TextEmbedder | None = None,
+        top_k: int = 3,
+        min_cosine: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Single-query Cypher 25 Hybrid Vector + Graph retrieval (`vector.similarity.cosine` + graph edges)."""
+        emb = embedder
+        if emb is None:
+            emb = self._restore_tfidf_embedder() or GraphTfIdfEmbedder()
+        elif isinstance(emb, GraphTfIdfEmbedder) and emb.dim == 0:
+            restored = self._restore_tfidf_embedder()
+            if restored is not None and restored.name == emb.name:
+                emb = restored
+
+        rows_meta = self._rows(
+            "MATCH (m:Mechanism) WHERE m.emb IS NOT NULL RETURN m.emb_model AS model, m.emb_dim AS dim LIMIT 1"
+        )
+        if not rows_meta or rows_meta[0].get("model") != emb.name or (isinstance(emb, GraphTfIdfEmbedder) and emb.dim == 0):
+            self.index_mechanism_vectors(emb)
+            rows_meta = self._rows(
+                "MATCH (m:Mechanism) WHERE m.emb IS NOT NULL RETURN m.emb_model AS model, m.emb_dim AS dim LIMIT 1"
+            )
+        if not rows_meta:
+            return []
+
+        q_vec = emb.embed(query)
+        if not any(q_vec):
+            return []
+        dim = int(rows_meta[0].get("dim") or len(q_vec))
+        threshold = emb.min_cosine_threshold if min_cosine is None else float(min_cosine)
+
+        hits = self._rows(
+            f"""
+            MATCH (m:Mechanism)
+            WHERE m.emb IS NOT NULL
+            WITH m, vector.similarity.cosine(m.emb, vector($q, {dim}, FLOAT32)) AS sim
+            WHERE sim >= $min_sim
+            ORDER BY sim DESC
+            LIMIT $k
+            OPTIONAL MATCH (m)-[cp:CONFUSABLE_WITH]->(c:Mechanism)
+            WITH m, sim, collect(DISTINCT c.id) AS confusable_ids
+            OPTIONAL MATCH (m)-[ev:EVOLVES_TO]->(n:Mechanism)
+            RETURN m.id AS mechanism_id,
+                   m.name AS name,
+                   sim AS cosine_sim,
+                   confusable_ids AS confusable_ids,
+                   collect(DISTINCT n.id) AS evolves_to_ids
+            ORDER BY sim DESC
+            """,
+            {"q": q_vec, "min_sim": threshold, "k": int(top_k)},
+        )
+        return [
+            {
+                "mechanism_id": r["mechanism_id"],
+                "name": r["name"],
+                "cosine_sim": round(float(r["cosine_sim"]), 4),
+                "confusable_ids": [x for x in (r.get("confusable_ids") or []) if x],
+                "evolves_to_ids": [x for x in (r.get("evolves_to_ids") or []) if x],
+                "embedder": emb.name,
+            }
+            for r in hits
+        ]
 
     def query_mechanism_context(self, mechanism_id: str, max_next_hops: int = 3) -> dict[str, Any]:
         mech = self.get_mechanism(mechanism_id)

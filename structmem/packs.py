@@ -9,7 +9,9 @@ from typing import Any
 _DATA = Path(__file__).resolve().parent.parent / "data"
 _PACK_FILES = {
     "public-demo": _DATA / "public_seed.json",
+    "public-seed": _DATA / "public_seed.json",
     "project-decisions": _DATA / "project_decisions.json",
+    "analogy-smokescreen": _DATA / "analogy_smokescreen_dlc.json",
 }
 
 # Routing metadata for stores created before a package was recorded.

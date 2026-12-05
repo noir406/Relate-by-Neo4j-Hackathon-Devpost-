@@ -9,6 +9,7 @@ from .llm_client import OpenAICompatClient
 from .packs import load_pack
 from .recall import route_candidate_mechanism, search_memory
 from .store import RelateMemoryStore
+from .vectors import TextEmbedder
 from .verify import verify_rule
 
 
@@ -19,6 +20,7 @@ class StructMemService:
         user_id: str = "default",
         include_synthetic_demo: bool = False,
         llm: OpenAICompatClient | None = None,
+        embedder: TextEmbedder | None = None,
         run_lean: bool = False,
         mechanism_pack: str | None = None,
     ) -> None:
@@ -30,7 +32,10 @@ class StructMemService:
             self.store.close()
             raise
         self.llm = llm
+        self.embedder = embedder
         self.run_lean = run_lean
+        if self.embedder is not None:
+            self.store.index_mechanism_vectors(self.embedder)
 
     def close(self) -> None:
         self.store.close()
@@ -67,6 +72,7 @@ class StructMemService:
             target_tier=target_tier,
             max_next_hops=max_next_hops,
             llm=self.llm,
+            embedder=self.embedder,
             run_lean=self.run_lean,
             condition_evidence=condition_evidence,
             axiom_id=axiom_id,

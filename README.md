@@ -1,152 +1,113 @@
 # StructMem on Neo4j Relate
 
-**Structural memory for project, contract and partnership decisions**
+**Single-File Structural Memory for Pre-Signing Contract Reviews & Pluggable Reasoning Packs**
 
 *Built for the [Relate by Neo4j Hackathon 2026](https://relate.devpost.com/) (Submission Deadline: Dec 11, 2026 18:00 PST / Dec 12, 2026 10:00 Beijing Time)*
 
 ---
 
-## Who This Is For & What It Does
+## Why Relate + What It Solves
 
-StructMem is for teams that review projects, contracts, and partnerships across industries. It links the team's own postmortems to reusable mechanisms, so a past failure can help a reviewer ask a more specific question before committing to a new decision.
+Flat vector RAG retrieves paragraphs with similar surface keywords—and fails when a new contract uses different phrasing for the same structural risk, or reuses the same keywords while keeping full refund liability on the payee.
 
-The engine loads a versioned **mechanism package** into an embedded **Neo4j Relate (`.rl`)** file. The first package, [Project Decisions](data/project_decisions.json), includes 13 mechanisms across accountability and authorization, incentives and financing, and metrics and alerts. Every mechanism has a labeled synthetic postmortem for the demo.
+**StructMem** runs an embedded, zero-server **Neo4j Relate (`.rl`)** property graph per user and per domain pack:
 
-For example, a machinery proposal can recall a rental postmortem about proceeds and refund liabilities landing in different entities. If the reviewer confirms that deposits now fund older refunds, the graph brings in a ticketing postmortem about rollover financing. Evidence of an irreversible funding deadline brings in a studio shutdown postmortem. Documenting independent continuation funding removes that second hop. Prepayment review is one scenario in the package. A metrics review can independently load the Simpson's reversal rule and check pooled rates against strata.
+1. **Flagship Vertical — Pre-Signing Prepayment Recovery Review (`project-decisions` pack)**  
+   Before wiring an advance payment under a procurement contract, StructMem extracts verbatim quotes for **Payee, Delivery Party, Refund Obligor, and Backstop**, queries the `.rl` evidence graph (`REVIEWS_PREPAYMENT`, `CONTRASTS_WITH`, `CONFUSABLE_WITH`, and 2-hop `EVOLVES_TO` triggers), surfaces past postmortems **only when liability split is backed by quoted text**, and generates concrete verification questions for missing or conflicting clauses.
+2. **Pluggable `.rl` Domain Packs — Same Engine, Swappable Reasoning Graph (`analogy-smokescreen@1.1.0` DLC)**  
+   Swap a single `.rl` file to replace the entire connected reasoning layer—ontology (`:Mechanism`), disambiguation boundaries (`:CONFUSABLE_WITH`), conditional next-hop warnings (`:EVOLVES_TO`), persisted Cypher 25 `relate.Vector` embeddings (`m.emb`), anchored cases (`:PersonalMemory`), and quantitative axiom bindings (`:Axiom`).
+3. **Cypher 25 Native `relate.Vector` Hybrid Retrieval & Deterministic / Lean 4 Verification (`B75`, `B76`, `B78`)**  
+   Single-query Cypher 25 `vector.similarity.cosine()` combined with graph edge traversal inside `.rl`, paired with exact rational verifiers for Base-Rate Fallacy (`B75`, including zero-key offline prose auto-extraction), Simpson's Reversal (`B76`), and Discrete Ergodicity Breaking (`B78`), plus opt-in real local **Lean 4** theorem compilation (`--lean`).
 
 ---
 
-## Architecture: How One Memory Enters the Next Decision
+## Architecture
 
 ```mermaid
 flowchart TD
     A["Past Postmortem · POST /add"] --> B["Extract fact, trigger condition, verdict & changed clause\nPreserve raw_text & source"]
     B --> C{"Admission Control\nComplete fields · Grounded mechanism · Same-scenario dedup"}
     C -->|Missing info or existing ID| D["Return needs_info or existing memory_id"]
-    C -->|Passed| G[("User's local Neo4j Relate .rl\nMechanisms · Private Memories · Verification Cache")]
-    Q["New Proposal · POST /search"] --> R["Route to a mechanism in the selected package\nUse quoted evidence or surface a missing fact"]
-    R --> L["Cypher 25 query in current user's .rl\nRecall quotes · Compare CONFUSABLE_WITH · Check EVOLVES_TO triggers"]
+    C -->|Passed| G[("Embedded Neo4j Relate (.rl)\nMechanismPack · Mechanisms + relate.Vector\nCONFUSABLE_WITH · EVOLVES_TO · VerificationCache")]
+    Q["New Contract / Proposal\nCLI · Web UI · POST /search"] --> R["Quoted fact extraction & pack routing\n(Zero-key offline + relate.Vector, or optional BYOK/Ollama)"]
+    R --> L["Cypher 25 query in user's .rl\nRecall verbatim quotes · Compare CONFUSABLE_WITH · Check EVOLVES_TO"]
     G --> L
-    L --> P["Return verbatim quotes, boundary checks & missing-evidence questions"]
-    L -->|Reviewer confirms a condition with a quote| N["Follow up to two directed hops\nRetrieve past cases anchored at each destination"]
-    N --> P
-    L -->|Applicable quantitative rule| V["Exact numerical check\nB75 Lean audit is opt-in"]
+    L -->|Reviewer confirms condition with quote| N["Follow up to 2 directed hops\nRetrieve anchored cases at each destination"]
+    N --> P["Return quotes, contrasts, 2-hop warnings & missing-evidence checks"]
+    L -->|Applicable quantitative axiom| V["Exact rational check (B75 / B76 / B78)\nVersioned cache · Opt-in real Lean 4 compile"]
     V --> P
-    P --> F["Fast models: cite high-confidence past lessons directly"]
-    P --> S["Strong models: receive quotes & boundaries, choose whether to cite"]
+    L --> P
 ```
 
 ---
 
-## Relate Graph Model (Cypher 25, Single `.rl` File per User)
+## Relate Graph Model (Cypher 25, Embedded `.rl`)
 
-- **Storage isolation**: Single-user local service. Each `.rl` file records the selected mechanism package ID and version. Use a separate file when selecting a different package. The published packages contain curated mechanism definitions and labeled synthetic records. Private postmortems live in the user's local file.
-- **Three distinct graph relationships**:
-  1. `(:PersonalMemory)-[:ANCHORED_TO {evidence_basis}]->(:Mechanism)`: Links verbatim postmortems (`raw_text`, `source`, `fact`, `trigger_condition`, `outcome_or_verdict`, `changed_clause`) to structural mechanisms. Out-of-graph user paths can be stored cleanly as `(:PendingCandidate)` without forcing a match.
-  2. `(:Mechanism)-[:CONFUSABLE_WITH {shared_surface, source_required_evidence, target_required_evidence, separator_question}]->(:Mechanism)`: Forward and reverse queries explicitly compare the required evidence of both mechanisms.
-  3. `(:Mechanism)-[:EVOLVES_TO {condition_id, trigger, evidence_note}]->(:Mechanism)`: Directed conditions. A quoted observation confirmed by the reviewer permits the next hop. The package contains hypotheses about when mechanisms connect, with no frequency estimates on those edges.
-- **Numerical verification**:
-  - `B75` (`AbstractMap.B75_FalsePositivesDominate`): exact rational comparison of true-positive count (`tp`) vs false-positive count (`fp`). Missing parameters return `CONDITIONAL` with exact `missing_slots`.
-  - Versioned cache (`VerificationCache` node in Relate) reuses computation **only** when `(rule_id, rule_version, normalized_inputs)` match, while always preserving the current request's `input_source`.
-  - **Lean 4 audit**: Use `python server.py --lean` to request Lean for numeric checks. The audit uses a separate witness cache. Only a successful local compile yields `lean_verified: true` and a witness.
-  - `B76` calculates exact within-stratum and pooled rates. Use `strata` with `a_success`, `a_total`, `b_success` and `b_total` per stratum.
-  - `B78` takes `outcomes` with `prob` and `mult` per outcome. It compares the exact population mean and representative multiplicative path, checks the probability sum, and reports when the exact cycle exceeds the computation budget.
+- **Strict Per-User & Per-Pack Isolation**: Each `.rl` file binds itself to `(:MechanismPack {id, version})` and blocks accidental cross-pack overwrites (`ValueError`). Private user postmortems stay strictly in the user's local `.rl` file.
+- **Typed Graph Relationships**:
+  - `(:PersonalMemory)-[:ANCHORED_TO {evidence_basis}]->(:Mechanism)`: Verbatim cases (`raw_text`, `source`, `fact`, `trigger_condition`, `outcome_or_verdict`, `changed_clause`). Out-of-graph records save cleanly as `(:PendingCandidate)`.
+  - `(:Mechanism)-[:CONFUSABLE_WITH {shared_surface, source_required_evidence, target_required_evidence, separator_question}]->(:Mechanism)`: Explicit directional disambiguation boundaries.
+  - `(:Mechanism)-[:EVOLVES_TO {condition_id, trigger, evidence_note}]->(:Mechanism)`: Strictly directed conditional escalation edges; only non-empty triggers are loaded, and multi-hop expansion requires verbatim quoted confirmation.
+  - `(:PrepaymentCase)-[:REVIEWS_PREPAYMENT]->(:Mechanism)` & `[:CONTRASTS_WITH]`: Boundary & counterexample structure for pre-signing prepayment review.
+- **Cypher 25 Native `relate.Vector`**: `:Mechanism.emb` stores L2-normalized `FLOAT32` vectors (`vector($vec, $dim, FLOAT32)`) persisted inside `.rl` via zero-dependency `GraphTfIdfEmbedder` (or optional `SentenceTransformerEmbedder` / Ollama `/embeddings`). `RelateMemoryStore.hybrid_vector_graph_search()` runs `vector.similarity.cosine()` + `CONFUSABLE_WITH` + `EVOLVES_TO` in one Cypher 25 query.
 
 ---
 
-## 3-Minute Quickstart (Works Offline or BYOK)
+## 3-Minute Quickstart (100% Zero-Key Offline Out of the Box)
 
 Tested on Windows x64, Python 3.11.5, `relate-db==1.5.0`.
 
 ```bash
 pip install -r requirements.txt
 
-# 1. Run Milestone 1 acceptance tests (persistence, idempotent dedup, user isolation, directional edges, B75 + Lean)
+# 1. Run full unified test suite (37 tests — persistence, isolation, real contracts, DLC, relate.Vector, Lean 4)
 python -m unittest discover -s tests -v
 
-# 2. Replay package traversal and the earlier end-to-end scenarios
-python demo_project_pack.py
-python demo_replay.py
+# 2. Flagship CLI Demo — English multi-section procurement contract (zero API keys)
+python review_contract.py data/demo_prepayment_en_split.txt
 
-# 3. Start the local server (/add, /search, /verify, /graph/stats) & web UI
+# 3. Flagship Web UI — click "Run example" for instant English prepayment review + graph paths
 python server.py --port 8765 --demo-seed
 # Open http://127.0.0.1:8765
-# Choose a JSON package explicitly for a custom store
-python server.py --pack project-decisions --db my_project.rl
 
-# 4. Record a prepayment review against the included synthetic contract
-python review_contract.py data/demo_prepayment.txt
-# Multisection demos. Both are adapted-template/synthetic.
-python review_contract.py data/demo_prepayment_zh.txt
-python review_contract.py data/demo_prepayment_en_split.txt
-# Evaluate five scenario families with paraphrases and counterfactuals
-python eval_contract_review.py
-# Optional DeepSeek Flash extraction against the same fixtures
-python eval_contract_review.py --env-file .env --no-cache
-python eval_flat_baseline.py
+# 4. Pluggable .rl DLC Swap Demo — Project Decisions vs English Meme-Backed Analogy DLC + relate.Vector + B75/B76/B78
+python demo_dlc_swap.py
+# Add --lean if local Lean 4 (`lean` on PATH) is installed for live theorem compilation:
+python demo_dlc_swap.py --lean
 
-# 5. Review the verified public-contract materials (provenance in docs/real-materials.md)
-python review_contract.py data/real_cases/fujian-350001-fjxfzb-gk-2026017.txt
-python eval_real_cases.py
-# Optional DeepSeek Flash extraction on the real contracts
-python eval_real_cases.py --env-file .env --no-cache
-# Re-download the original PDFs/JSON and verify their SHA-256
-python tools/fetch_real_materials.py
+# 5. Reproducible Evaluations (all work 100% offline; add --env-file .env for BYOK LLM)
+python eval_contract_review.py          # 18/18 synthetic variants (6 families x base/paraphrase/counterfactual)
+python eval_real_cases.py               # 6/6 verified public procurement & US FAR/SEC contract clauses (54/54 checks)
+python eval_flat_baseline.py            # Flat keyword baseline vs full Relate review pipeline
+python eval_dlc_analogy.py --offline-only --vector-tfidf   # 20-case English stress eval on analogy-smokescreen DLC
 ```
 
-### Optional BYOK LLM Configuration
-Copy `.env.example` to `.env` and set an OpenAI-compatible provider (`LLM_BASE_URL`, `LLM_API_KEY`, `FAST_MODEL`, `STRONG_MODEL`). The provider receives the active proposal or postmortem text when it is used for extraction or routing. Offline mode uses package-defined routing groups with the same Relate store. It supports reproducible examples and may abstain when a free-form paraphrase lacks those cues.
-
-The prepayment CLI accepts UTF-8 contract text and shows the quoted payee, delivery party, refund obligor and refund backstop. It queries the B37a boundary case, its contrasting cases, and the outgoing comparison and evolution edges. The preview extends one more directed evolution hop and prints the trigger and evidence check at each step. In model mode a field with a valid source quotation is taken from the model; the rule extractor supplies fields lacking such a citation. The official DeepSeek client accepts `deepseek-chat` and `deepseek-flash`. See the [prepayment evaluation](docs/prepayment-evaluation.md) for the commands and results.
-
-`data/real_cases/` holds three verified public procurement contracts (Gansu, Fujian, Hunan) with page-level provenance and two confusion traps: a template performance-bond refund clause that must not be read as prepayment coverage, and a contract where an 80% prepayment guarantee coexists with a separate 5% performance bond. `eval_real_cases.py` scores the same four facts, boundary decision, Relate edge and questions against the human-verified reading; see [real materials](docs/real-materials.md) for evidence, limits and the still-missing real families. `data/real_cases/supporting.json` additionally registers six verified public supporting materials for the third-party-collection and refund-liability-transfer families (two signed/judged collection arrangements plus four court/arbitration documents with verbatim quotes); they are evidence that the structures occur in practice and are deliberately not fed to the contract extractor as if they were contract text.
-
-To open a second pack with the same store and search service, export a local sandbox bundle and point the server to the resulting file:
-
-```bash
-python export_analogy_pack.py /path/to/abstract-map-v2/web_sandbox/sandbox_data.json analogy_pack.rl
-python server.py --db analogy_pack.rl
-```
-
-The export carries mechanism definitions and directed edges whose source supplies a trigger. It does not include scenario cards, private memories or locally authored condition details. Query the loaded file through `POST /search`, and pass a known `mechanism_id` for directed inspection.
-
-### Directed checks in `POST /search`
-
-Each direct check returns a `condition_id`, the trigger, and the evidence to look for. The reviewer can submit `condition_evidence` when the proposal supports or refutes the condition. The quote must occur verbatim in the active proposal and the status is the reviewer's judgment. Confirmed paths carry their quotes and destination memories. A missing or refuted condition stops that branch.
-
-```json
-{
-  "query": "The marketplace collects payments. Refund liability stays with the supplier. New deposits are paying earlier refunds.",
-  "condition_evidence": {
-    "current_receipts_pay_old_obligations": {
-      "status": "confirmed",
-      "quote": "New deposits are paying earlier refunds."
-    }
-  }
-}
-```
+### Optional BYOK / Local Ollama Configuration
+Copy `.env.example` to `.env` and set any OpenAI-compatible provider—including **local Ollama (`LLM_BASE_URL=http://127.0.0.1:11434/v1`)** for a 100% local zero-cloud stack, OpenAI, or DeepSeek (`deepseek-chat` / `deepseek-flash`). All demos, evaluations, and tests run reproducibly without any API key.
 
 ---
 
-## Evidence Status & Honest Boundaries
+## Verified Benchmark & Evaluation Summary
 
-- **Verified in Milestone 1 (this repository)**:
-  - Real `relate-db==1.5.0` `.rl` persistence across shutdown/restart, idempotent duplicate detection returning the exact existing `memory_id`, per-user `.rl` isolation, directional `CONFUSABLE_WITH` / triggered `EVOLVES_TO` Cypher 25 queries, out-of-graph `PendingCandidate` preservation, and `B75` exact numerical verification (with real local Lean 4 compilation when `lean` is on `PATH`).
-- **Real public contracts (`data/real_cases/`, added 2026-12-05)**:
-  - Three public procurement documents were downloaded and read page by page: a Gansu hospital equipment contract (30% prepayment, 3% retention, no performance bond collected), a Fujian university equipment contract (80% prepayment guarantee plus a separate 21,400 CNY performance bond), and a Hunan hospital contract announcement preview (80% prepayment against a prepayment guarantee). The manifest records announcement/attachment URLs, PDF SHA-256, clause pages and how each quote was checked (text layer vs. page image).
-  - `eval_real_cases.py` reports `3/3` contracts and `27/27` checks in both offline and DeepSeek Flash modes. The real set deliberately keeps two failure modes visible: model quotes that are not verbatim are dropped, and a performance-bond boilerplate clause must not be reported as prepayment coverage.
-  - Still absent as real material: a signed contract with an explicit third-party collection arrangement, and one where the refund obligation is explicitly assigned to a different entity from the payee. Those two families remain synthetic and are listed as open items in [real materials](docs/real-materials.md).
-- **Context from prior research (`abstract-map-v2`)**:
-  - In a prior 8-case analogy blind evaluation, bare frontier reasoning scored `0.706` while injecting legacy uncurated cards scored `0.606`; on DeepSeek, `0.363` vs `0.509` also changed thinking settings. That finding directly motivated **Admission Control** and our **non-coercive strong-model policy** (presenting verbatim quotes + boundaries so strong models and users choose whether to cite).
-  - The English recording example is available from **Run example** on the home page. Start with `--demo-seed` to show the rental postmortem alongside the contract. The panel uses local rules and calls `POST /review_prepayment`.
-  - On 18 synthetic variants, a keyword flag made 4 false positives and 4 false negatives. The full review pipeline made zero of either. On three public contracts the keyword flag made one false positive and the full pipeline made zero. For the five synthetic pairs that changed the binary risk label, the keyword flag got both sides right in zero pairs and the full pipeline in five. This compares complete flows. It does not isolate the effect of graph retrieval or measure reviewer decisions. [Reproduction and limits](docs/oab-prepayment-audit.md)
+| Suite | Mode | Verified Result | Details |
+|---|---|---|---|
+| **Full Unit & Integration Tests** (`tests/`) | Offline (+ real Lean 4) | **37 / 37 OK** (`7.3s`) | Persistence, dedup, user & pack isolation, real contracts, `relate.Vector`, `B75/B76/B78` |
+| **Verified Public Contracts** (`eval_real_cases.py`) | Offline | **6 / 6 PASS** (`54 / 54` checks) | 3 CN public procurement contracts (Gansu, Fujian, Hunan) + 3 US public clauses (`FAR`, `SEC Miltenyi/Bellicum`); SHA-256 & URL provenance in [docs/real-materials.md](docs/real-materials.md) |
+| **Counterfactual Prepayment Suite** (`eval_contract_review.py`) | Offline | **18 / 18 PASS** (`72 / 72` facts) | 6/6 paraphrase pairs, 6/6 counterfactual pairs (CN + EN) |
+| **Flat Keyword vs Relate Pipeline** (`eval_flat_baseline.py`) | Offline | **0 FP / 0 FN** vs **4 FP / 4 FN** (synth); **0 FP** vs **3 FP** (public); **5/5** vs **0/5** binary counterfactuals | Compares complete flows; honest limits documented in [docs/oab-prepayment-audit.md](docs/oab-prepayment-audit.md) |
+| **Pluggable Analogy DLC** (`eval_dlc_analogy.py`) | Offline + `relate.Vector` | **17 / 20 Top-1**, **19 / 20 Top-2**, **2 / 2** out-of-graph abstention (`0.12s`) | 22 mechanisms, 18 `CONFUSABLE_WITH`, 22 `EVOLVES_TO` (incl. 4 Core→D7 bridges), 23 English meme-backed & real cases; reaches **20 / 20** with fast BYOK LLM |
+
+### Honest Boundaries
+- Real signed contracts with an explicit third-party collection agent or split parent-payee/shell-refund structure remain rare in public filings; [data/real_cases/supporting.json](data/real_cases/supporting.json) registers six verified public court/arbitration records proving those structures occur in practice, while the corresponding extractor tests remain transparently labeled `synthetic`.
+- Swapping a `.rl` file hot-swaps ontology, disambiguation boundaries, evolution warnings, `relate.Vector` indices, anchored cases, and axiom bindings; domain-specific multi-slot extractors (such as `structmem/prepayment.py`) sit as thin vertical adapters on top of the `.rl` substrate.
+- See [docs/DEMO_SCRIPT_90S.md](docs/DEMO_SCRIPT_90S.md) for a step-by-step 90-second Devpost video recording guide.
 
 ---
 
 ## Hackathon Disclosures
 
-- **Prior-project reuse**: Mechanism taxonomy concepts and the `B75`/`B76`/`B78` rule specifications are distilled from our prior open research repository (`abstract-map-v2`), refactored here into a clean, single-file Neo4j Relate memory architecture with new storage, admission, isolation, and verification code.
-- **AI usage disclosure**: AI coding assistants were used to assist with architecture review, scaffolding, test authoring, and documentation; all Relate `.rl` integration tests and numerical verifications were executed and verified locally.
+- **Prior-project reuse**: Mechanism taxonomy IDs and `B75`/`B76`/`B78` rule specifications are distilled from our prior open research repository (`abstract-map-v2`); all Neo4j Relate `.rl` storage, Cypher 25 `relate.Vector` hybrid queries, admission control, prepayment review, real-contract evaluations, English meme-backed DLC export, and verification pipelines were built for this hackathon.
+- **AI usage disclosure**: AI coding assistants were used for architecture review, scaffolding, test authoring, and documentation; all tests, real public-contract checks, and Lean 4 verifications were executed and verified locally.
 
 ## License
 MIT
