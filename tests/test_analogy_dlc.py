@@ -167,6 +167,53 @@ class TestAnalogyDLC(unittest.TestCase):
         self.assertTrue(any(h["trigger_status"] == "reviewer_confirmed" for h in r_b72["conditional_next_steps"]))
         self.assertTrue(any("B17b" in p["mechanism_ids"] for p in r_b72["confirmed_evolution_paths"]))
 
+    def test_b75_does_not_replace_invalid_counts_with_another_rate(self) -> None:
+        svc = StructMemService(mechanism_pack="analogy-smokescreen")
+        self.addCleanup(svc.close)
+        for query in (
+            "1 in 0 base rate 99% sensitivity 5% false positive rate",
+            "3 out of 2 base rate 99% sensitivity 5% false positive rate",
+            "-1 in 100 base rate, 99% sensitivity, 5% false positive rate",
+            "1 in 0 base rate",
+            "Total -1, base rate 1%, sensitivity 99%, FPR 5%",
+            "Total 100, actual pos -1, base rate 1%, sensitivity 99%, FPR 5%",
+        ):
+            with self.subTest(query=query):
+                result = svc.search(query, mechanism_id="B75")["numerical_verification"]
+                self.assertEqual(result["status"], "INVALID_INPUT")
+                self.assertTrue(result["input_source"].endswith("#offline_b75_extract"))
+                self.assertFalse(result["cache_hit"])
+        result = svc.search("Population 150, base rate 1%, sensitivity 99%, FPR 5%", mechanism_id="B75")
+        self.assertEqual(result["numerical_verification"]["status"], "CONDITIONAL")
+        self.assertEqual(result["numerical_verification"]["missing_slots"], ["actual_pos"])
+        for slots in (
+            {"tp": 1.9, "fp": 2},
+            {"tp": True, "fp": 2},
+            {"total": 100, "actual_pos": 1.9, "sensitivity": "0.99", "fpr": "0.05"},
+        ):
+            with self.subTest(slots=slots):
+                self.assertEqual(svc.verify("B75", slots)["status"], "INVALID_INPUT")
+        self.assertEqual(svc.verify("B75", {"tp": "1", "fp": "2"})["status"], "HOLDS")
+
+    def test_b75_preserves_valid_formatted_counts_and_labelled_fractions(self) -> None:
+        svc = StructMemService(mechanism_pack="analogy-smokescreen")
+        self.addCleanup(svc.close)
+        for query, tp, fp in (
+            ("TP: 1,000, FP: 2,000", 1000, 2000),
+            ("TP: 9.0, FP: 15.0", 9, 15),
+            ("Base rate 1%, 99/100 sensitivity, FPR 5%.", 0.99, 4.95),
+            ("Base rate is 1%, sensitivity 99/100 (99% sensitivity), FPR 5%.", 0.99, 4.95),
+            ("Base rate 1 in 100, sensitivity 99 / 100, FPR 5 / 100.", 0.99, 4.95),
+            ("Base rate 1/100 sensitivity 99%, FPR 5%.", 0.99, 4.95),
+        ):
+            with self.subTest(query=query):
+                result = svc.search(query, mechanism_id="B75")["numerical_verification"]
+                self.assertEqual(result["status"], "HOLDS")
+                self.assertAlmostEqual(result["counts"]["tp"], tp)
+                self.assertAlmostEqual(result["counts"]["fp"], fp)
+        result = svc.search("TP: 9.5, FP: 15", mechanism_id="B75")["numerical_verification"]
+        self.assertEqual(result["status"], "INVALID_INPUT")
+
         # Out-of-graph abstention stays strictly clean
         r_out = svc.search("How do I center a div vertically and horizontally inside a flexbox container in CSS?")
         self.assertIsNone(r_out["route"]["mechanism_id"])

@@ -78,7 +78,11 @@ _PROSE = {
     ),
 }
 _PENDING = re.compile(r"待定|另行协商|另行约定|待补|尚未明确|未约定|不明|未明确|未提交|未签发|正在办理|subject to agreement|tbd|unspecified", re.I)
-_NONE = re.compile(r"无(?:任何)?(?:担保|保函|托管|兜底)|不提供(?:任何)?(?:担保|保函|托管)|未设置(?:担保|保函|托管)|\bno (?:advance payment |refund )?(?:guarantee|escrow)\b|^(?:无|none|not provided)$", re.I)
+_NONE = re.compile(
+    r"无(?:任何)?(?:担保|保函|托管|兜底)|不提供(?:任何)?(?:担保|保函|托管)|未设置(?:担保|保函|托管)"
+    r"|\bno (?:advance payment )?(?:refund )?(?:guarantee|escrow)\b|^(?:无|none|not provided)$",
+    re.I,
+)
 _AGENCY = re.compile(r"代收|受托收取|\b(?:collection agent|on behalf of|for the benefit of)\b", re.I)
 # Only a guarantee explicitly pointing at the prepayment is a backstop. A generic
 # 履约保证金/履约担保 clause must not be read as coverage for the prepayment:
@@ -101,11 +105,25 @@ _EN_BUYER = re.compile(rf"^(?:{'|'.join(_EN_BUYER_ROLES)})\b", re.I)
 _EN_LIEN = re.compile(r"\b(?:secured[^;\n]{0,100}?by\s+(?:a\s+)?lien|paramount lien|lien[^.;\n]{0,90}?secure\s+the\s+repayment)\b", re.I)
 _EN_ACCOUNT = re.compile(r"\bspecial account\b", re.I)
 _EN_ACCOUNT_CONTROL = re.compile(r"\b(?:countersign\w*|(?:shall|must)\s+not\s+be\s+(?:co)?mingled|none of the funds[^.;\n]{0,110}mingled)\b", re.I)
-_EN_NOT_PAYEE = re.compile(r"^if\b.*\bexcess\b.*\bpaid to\b|\bletter of credit\b|\b(?:guarantee|security)\s+is\s+payable\b", re.I)
-_CONDITIONAL = re.compile(r"须另行|拟提供|拟签发|如能提供|以另行签署|尚待|可考虑|签约后(?:再|另行)?提供|计划(?:提供|出具)|(?:shall|will) (?:provide|issue|obtain)|not yet issued", re.I)
+_EN_NOT_PAYEE = re.compile(
+    r"^if\b.*\bexcess\b.*\bpaid to\b|\bletter of credit\b"
+    r"|\b(?:guarantee|security)(?:\s+has\s+been\s+issued\s+and)?\s+is\s+payable\b",
+    re.I,
+)
+_CONDITIONAL = re.compile(
+    r"须另行|拟提供|拟签发|如能提供|以另行签署|尚待|可考虑|签约后(?:再|另行)?提供|计划(?:提供|出具)"
+    r"|\b(?:(?:shall|will|may)\s+|(?:plans?|intends?)\s+to\s+)(?:provide|issue|obtain)\b"
+    r"|\b(?:shall|will|may)\s+be\s+(?:provided|issued|obtained)\b"
+    r"|\bsubject\s+to\s+(?:prior\s+)?(?:the\s+)?(?:bank|board)(?:['’]s)?\s+approval\b"
+    r"|\bnot\s+(?:yet\s+)?(?:been\s+)?issued\b",
+    re.I,
+)
+_ALIAS_ROLE = r"[甲乙丙]方|Buyer|Seller|Supplier|Purchaser|Contractor|Payment Agent"
+_ALIAS_LABEL_END = r"[^\S\r\n]*(?:（[^）\n]+）|\([^\n)]+\))?[^\S\r\n]*[:：][^\S\r\n]*"
 _ALIAS_LINE = re.compile(
-    r"(?:^|[；;\n])\s*([甲乙丙]方|Buyer|Seller|Supplier|Purchaser|Contractor|Payment Agent)"
-    r"\s*(?:（[^）\n]+）|\([^\n)]+\))?\s*[:：]\s*([^\n；;。]+)", re.I,
+    rf"(?:^|(?<=[.；;。\n]))[^\S\r\n]*({_ALIAS_ROLE}){_ALIAS_LABEL_END}([^\n；;。]+?)"
+    rf"(?=\.[^\S\r\n]*(?:{_ALIAS_ROLE}){_ALIAS_LABEL_END}|[\n；;。]|$)",
+    re.I,
 )
 _NAMED_ALIAS = re.compile(r"([\w· -]+?(?:公司|集团|机构|银行))\s*[（(]\s*(?:以下)?(?:简称|下称)\s*[“\"]?([^）)”\"\n]+)[”\"]?\s*[）)]")
 _EN_DEFINITION = re.compile(

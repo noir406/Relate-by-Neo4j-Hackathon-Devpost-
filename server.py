@@ -1586,11 +1586,15 @@ def make_handler(
             service = self._service()
             if service is None:
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length).decode("utf-8") if length else "{}"
             try:
-                body = json.loads(raw)
-            except Exception as e:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self._json(400, {"error": "Invalid Content-Length."})
+            if length < 0:
+                return self._json(400, {"error": "Invalid Content-Length."})
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except (ValueError, RecursionError) as e:
                 return self._send(400, json.dumps({"error": f"invalid_json: {e}"}).encode("utf-8"))
 
             if self.path == "/review_prepayment":
@@ -1603,28 +1607,44 @@ def make_handler(
                     return self._send(422, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "The JSON body must be an object."})
+
             if self.path == "/add":
                 res = service.add(body)
                 code = 200 if res["status"] in ("stored", "duplicate", "pending_candidate") else 422
                 return self._send(code, json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
             if self.path == "/search":
+                hops = body.get("max_next_hops")
+                try:
+                    max_next_hops = 3 if hops is None else int(hops)
+                    if isinstance(hops, bool) or (isinstance(hops, float) and hops != max_next_hops) or max_next_hops < 0:
+                        raise ValueError
+                except (TypeError, ValueError, OverflowError):
+                    return self._json(400, {"error": "max_next_hops must be a non-negative integer."})
+                axiom_inputs = body.get("axiom_inputs")
+                if axiom_inputs is not None and not isinstance(axiom_inputs, dict):
+                    return self._json(400, {"error": "axiom_inputs must be a JSON object."})
                 res = service.search(
                     query=str(body.get("query") or ""),
                     mechanism_id=body.get("mechanism_id"),
-                    axiom_inputs=body.get("axiom_inputs"),
+                    axiom_inputs=axiom_inputs,
                     input_source=str(body.get("input_source") or "http://search"),
                     target_tier=str(body.get("target_tier") or "strong"),
-                    max_next_hops=int(body.get("max_next_hops") or 3),
+                    max_next_hops=max_next_hops,
                     condition_evidence=body.get("condition_evidence"),
                     axiom_id=body.get("axiom_id"),
                 )
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
             if self.path == "/verify":
+                slots = body.get("slots")
+                if slots is not None and not isinstance(slots, dict):
+                    return self._json(400, {"error": "slots must be a JSON object."})
                 res = service.verify(
                     rule_id=str(body.get("rule_id") or "B75"),
-                    slots=body.get("slots"),
+                    slots=slots,
                     input_source=str(body.get("input_source") or "http://verify"),
                 )
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))

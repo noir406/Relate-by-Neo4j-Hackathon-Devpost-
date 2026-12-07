@@ -134,8 +134,8 @@ def _run_real_lean_b78(pairs: list[tuple[Fraction, Fraction]], holds: bool) -> t
 
 def _parse_rate_token(num_str: str, is_pct: bool) -> str | None:
     try:
-        val = Fraction(num_str.replace(",", "").strip())
-    except Exception:
+        val = Fraction(re.sub(r"[\s,]+", "", num_str))
+    except (ValueError, ZeroDivisionError):
         return None
     if is_pct:
         val = val / 100
@@ -148,87 +148,121 @@ def extract_b75_slots_from_text(text: str) -> dict[str, Any] | None:
     """Strictly extractive deterministic parser for explicit B75 screening numbers in prose."""
     low = (text or "").lower()
     slots: dict[str, Any] = {}
+    count_token = r"([+-]?\d[\d,]*)(?!\d|[.,]\d)"
 
-    m_tp = re.search(r"\btp\s*[:=]\s*(\d+)\b", low)
-    m_fp = re.search(r"\bfp\s*[:=]\s*(\d+)\b", low)
-    if m_tp and m_fp:
-        return {"tp": int(m_tp.group(1)), "fp": int(m_fp.group(1))}
+    direct_count = r"([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\w|[.,]\d)"
+    direct = {}
+    for field in ("tp", "fp"):
+        match = re.search(rf"\b{field}\s*[:=]\s*{direct_count}", low)
+        if match:
+            count = Fraction(match.group(1).replace(",", ""))
+            direct[field] = int(count) if count.denominator == 1 else str(count)
+    if len(direct) == 2:
+        return direct
 
-    for pat in (
-        r"(\d+(?:\.\d+)?)\s*(%)\s*(?:sensitivity|sensitive|true[- ]?positive(?:\s+rate)?|detection\s+rate)",
-        r"(?:sensitivity|true[- ]?positive\s+rate|detection\s+rate|检出率|灵敏度)\s*(?:of|is|=|:|为)?\s*(\d+(?:\.\d+)?)\s*(%)?",
-    ):
-        m = re.search(pat, low)
-        if m:
-            rate = _parse_rate_token(m.group(1), bool(m.group(2)))
-            if rate is not None:
-                slots["sensitivity"] = rate
-                break
+    decimal = r"\d+(?:\.\d+)?"
+    fraction = r"\d+\s*/\s*\d+"
+    rate_labels = (
+        (
+            "sensitivity",
+            r"sensitivity|sensitive|true[- ]?positive(?:\s+rate)?|detection\s+rate",
+            r"sensitivity|true[- ]?positive\s+rate|detection\s+rate|检出率|灵敏度",
+        ),
+        (
+            "fpr",
+            r"false[- ]?positive(?:\s+rate)?|fpr|false[- ]?alarm(?:\s+rate)?",
+            r"false[- ]?positive(?:\s+rate)?|fpr|false[- ]?alarm(?:\s+rate)?|误报率|假阳性率",
+        ),
+    )
+    rate_fractions = set()
+    for field, after_number, before_number in rate_labels:
+        for pat in (
+            rf"({decimal})\s*(%)\s*(?:{after_number})",
+            rf"(?:{before_number})\s*(?:of|is|=|:|为)?\s*({fraction}|{decimal})\s*(%)?",
+            rf"(?<![\w.,+-])({fraction})\s*(%)?\s*(?:{after_number})",
+        ):
+            for match in re.finditer(pat, low):
+                number = match.group(1)
+                if "/" in number:
+                    rate_fractions.add(match.start(1))
+                if field not in slots:
+                    rate = _parse_rate_token(number, bool(match.group(2)))
+                    if rate is not None:
+                        slots[field] = rate
 
-    for pat in (
-        r"(\d+(?:\.\d+)?)\s*(%)\s*(?:false[- ]?positive(?:\s+rate)?|fpr|false[- ]?alarm(?:\s+rate)?)",
-        r"(?:false[- ]?positive(?:\s+rate)?|fpr|false[- ]?alarm(?:\s+rate)?|误报率|假阳性率)\s*(?:of|is|=|:|为)?\s*(\d+(?:\.\d+)?)\s*(%)?",
-    ):
-        m = re.search(pat, low)
-        if m:
-            rate = _parse_rate_token(m.group(1), bool(m.group(2)))
-            if rate is not None:
-                slots["fpr"] = rate
-                break
-
-    m_ratio = re.search(r"\b(\d[\d,]*)\s*(?:in|out of|/)\s*(\d[\d,]*)\b", low)
+    base_rate_labels = r"base\s+rate|prevalence|incidence|基础概率|患病率"
+    base_rate_prefix = re.compile(rf"(?:{base_rate_labels})\s*(?:of|is|=|:|为)?\s*$")
+    ratio = r"(?<![\w.,+-])([+-]?\d[\d,]*)\s*(?:in|out of|/)\s*([+-]?\d[\d,]*)(?![\w]|[.,]\d)"
+    m_ratio = next((
+        match for match in re.finditer(ratio, low)
+        if match.start(1) not in rate_fractions or base_rate_prefix.search(low, 0, match.start(1))
+    ), None)
     if m_ratio:
-        a = int(m_ratio.group(1).replace(",", ""))
-        t = int(m_ratio.group(2).replace(",", ""))
-        if 0 <= a <= t and t > 0:
-            slots["actual_pos"] = a
-            slots["total"] = t
+        slots["actual_pos"] = int(m_ratio.group(1).replace(",", ""))
+        slots["total"] = int(m_ratio.group(2).replace(",", ""))
 
     if "total" not in slots:
-        m_tot = re.search(r"(?:total|population|sample(?:\s+size)?|out of|总样本|总共)\s*(?:of|is|=|:|为)?\s*(\d[\d,]*)", low)
+        m_tot = re.search(rf"(?:total|population|sample(?:\s+size)?|out of|总样本|总共)\s*(?:of|is|=|:|为)?\s*{count_token}", low)
         if not m_tot:
-            m_tot = re.search(r"\b(\d[\d,]*)\s*(?:people|patients|users|samples|transactions|cases|人|例)\b", low)
+            m_tot = re.search(r"(?<![\w.,+-])([+-]?\d[\d,]*)\s*(?:people|patients|users|samples|transactions|cases|人|例)\b", low)
         if m_tot:
             slots["total"] = int(m_tot.group(1).replace(",", ""))
 
     if "actual_pos" not in slots:
-        m_pos = re.search(r"(?:actual[- _]?pos(?:itive)?s?|truly\s+(?:sick|positive|fraudulent)|患病|真阳性)\s*(?:of|is|=|:|为)?\s*(\d[\d,]*)", low)
+        m_pos = re.search(rf"(?:actual[- _]?pos(?:itive)?s?|truly\s+(?:sick|positive|fraudulent)|患病|真阳性)\s*(?:of|is|=|:|为)?\s*{count_token}", low)
         if not m_pos:
-            m_pos = re.search(r"\b(\d[\d,]*)\s*(?:actual\s+positives?|positives?|truly\s+(?:sick|fraudulent)|fraudsters?)\b", low)
+            m_pos = re.search(r"(?<![\w.,+-])([+-]?\d[\d,]*)\s*(?:actual\s+positives?|positives?|truly\s+(?:sick|fraudulent)|fraudsters?)\b", low)
         if m_pos:
             slots["actual_pos"] = int(m_pos.group(1).replace(",", ""))
 
     if "actual_pos" not in slots:
         for pat in (
-            r"(\d+(?:\.\d+)?)\s*(%)\s*(?:base\s+rate|prevalence|incidence|基础概率|患病率)",
-            r"(?:base\s+rate|prevalence|incidence|基础概率|患病率)\s*(?:of|is|=|:|为)?\s*(\d+(?:\.\d+)?)\s*(%)?",
+            rf"({decimal})\s*(%)\s*(?:{base_rate_labels})",
+            rf"(?:{base_rate_labels})\s*(?:of|is|=|:|为)?\s*({decimal})\s*(%)?",
         ):
             m = re.search(pat, low)
             if m:
                 rate_str = _parse_rate_token(m.group(1), bool(m.group(2)))
                 if rate_str is not None:
                     frac = Fraction(rate_str)
-                    if "total" in slots and (frac * slots["total"]).denominator == 1:
-                        slots["actual_pos"] = int(frac * slots["total"])
-                    else:
+                    if "total" not in slots:
                         slots["actual_pos"] = frac.numerator
                         slots["total"] = frac.denominator
+                    elif (count := frac * slots["total"]).denominator == 1:
+                        slots["actual_pos"] = int(count)
                     break
 
     return slots or None
+
+
+def _integer_count(value: Any) -> int:
+    count = int(value)
+    if isinstance(value, bool) or (not isinstance(value, str) and count != value):
+        raise ValueError("Expected an integer count.")
+    return count
 
 
 def _normalize_b75_inputs(slots: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str], str | None]:
     """Accept either direct integer counts (tp, fp) or screening rates (total, actual_pos, sensitivity, fpr)."""
     if slots.get("tp") is not None and slots.get("fp") is not None:
         try:
-            tp = int(slots["tp"])
-            fp = int(slots["fp"])
-        except Exception:
+            tp = _integer_count(slots["tp"])
+            fp = _integer_count(slots["fp"])
+        except (TypeError, ValueError, OverflowError):
             return None, [], "tp and fp must be non-negative integers."
         if tp < 0 or fp < 0:
             return None, [], "tp and fp must be >= 0."
         return {"mode": "direct_counts", "tp": tp, "fp": fp}, [], None
+
+    try:
+        counts = {key: _integer_count(slots[key]) for key in ("total", "actual_pos") if slots.get(key) is not None}
+    except (TypeError, ValueError, OverflowError):
+        return None, [], "total and actual_pos must be integers."
+    total, actual_pos = counts.get("total"), counts.get("actual_pos")
+    if total is not None and total <= 0:
+        return None, [], "total must be > 0."
+    if actual_pos is not None and (actual_pos < 0 or (total is not None and actual_pos > total)):
+        return None, [], "actual_pos must be non-negative and cannot exceed total."
 
     req = ("total", "actual_pos", "sensitivity", "fpr")
     missing = [k for k in req if slots.get(k) is None]
@@ -236,15 +270,11 @@ def _normalize_b75_inputs(slots: dict[str, Any]) -> tuple[dict[str, Any] | None,
         return None, missing, None
 
     try:
-        total = int(slots["total"])
-        actual_pos = int(slots["actual_pos"])
         sens = Fraction(str(slots["sensitivity"]))
         fpr = Fraction(str(slots["fpr"]))
-    except Exception as e:
+    except (TypeError, ValueError, ZeroDivisionError) as e:
         return None, [], f"Invalid numeric parameter: {e}"
 
-    if total <= 0 or actual_pos < 0 or actual_pos > total:
-        return None, [], f"Invalid counts: require 0 <= actual_pos ({actual_pos}) <= total ({total}) and total > 0."
     if not (0 <= sens <= 1) or not (0 <= fpr <= 1):
         return None, [], "sensitivity and fpr must be within [0, 1]."
 

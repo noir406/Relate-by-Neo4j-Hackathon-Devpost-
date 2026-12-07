@@ -72,3 +72,71 @@ class EnglishContractExtractionTests(unittest.TestCase):
                     llm.chat.return_value = (json.dumps(rows), 0, 0)
                     self.assertEqual(extract_facts(quote)['backstop']['state'] == 'covered', expected)
                     self.assertEqual(extract_facts(quote, llm)['backstop']['state'] == 'covered', expected)
+
+    def test_pending_english_guarantee_does_not_override_split_liability(self):
+        text = (
+            'Payment recipient: Ridgeway Holdings Ltd\n'
+            'The Seller shall deliver the equipment.\n'
+            'The Seller shall refund the advance payment.\n'
+        )
+        pending = (
+            'Seller plans to provide an advance payment refund guarantee after signing, subject to bank approval.',
+            'Seller intends to obtain an advance payment refund guarantee after signing.',
+            'The Seller intends to issue an advance payment guarantee upon board approval.',
+            'Seller may provide an advance payment refund guarantee.',
+            'An advance payment refund guarantee is subject to prior bank approval.',
+            'An advance payment guarantee will be issued upon board approval.',
+            'An advance payment refund guarantee has not been issued.',
+        )
+        issued = 'The bank has issued an advance payment refund guarantee in favor of the Buyer.'
+        no_guarantee = 'No advance payment refund guarantee is provided.'
+        service = StructMemService(mechanism_pack='project-decisions')
+        self.addCleanup(service.close)
+        cases = (
+            (pending, 'unclear', 'transferred'),
+            ((issued,), 'covered', 'backstopped'),
+            ((no_guarantee,), 'none', 'transferred'),
+        )
+        for quotes, state, assessment in cases:
+            for quote in quotes:
+                for mode in ('offline', 'model_quote'):
+                    with self.subTest(quote=quote, mode=mode):
+                        llm = None
+                        if mode == 'model_quote':
+                            llm = Mock()
+                            rows = {field: [] for field in FIELDS}
+                            rows['backstop'] = [{'value': quote, 'quote': quote}]
+                            llm.chat.return_value = (json.dumps(rows), 0, 0)
+                        result = review_prepayment(service.store, text + quote, llm)
+                        self.assertEqual(result['facts']['backstop']['state'], state)
+                        self.assertEqual(result['facts']['backstop']['quote'], quote)
+                        self.assertEqual(result['assessment'], assessment)
+
+    def test_english_party_headers_share_one_line_without_merging_names(self):
+        seller = 'Acme Machines LLC'
+        buyer = 'Globex Corp'
+        clauses = (
+            f'Payment recipient: {seller}\n'
+            'The Seller shall deliver the equipment.\n'
+            'The Seller shall refund the advance payment.\n'
+        )
+        service = StructMemService(mechanism_pack='project-decisions')
+        self.addCleanup(service.close)
+        for separator in ('. ', '.\n', '; '):
+            with self.subTest(separator=separator):
+                text = f'Seller (supplier): {seller}{separator}Buyer: {buyer}.\n' + clauses
+                result = review_prepayment(service.store, text)
+                self.assertEqual(result['assessment'], 'retained')
+                self.assertEqual(result['facts']['delivery']['value'], seller)
+                self.assertEqual(result['facts']['refund']['value'], seller)
+                secured = text + f'The bank issued an advance payment refund guarantee in favor of {buyer}.'
+                self.assertEqual(extract_facts(secured)['backstop']['state'], 'covered')
+
+    def test_guarantee_beneficiary_is_not_the_advance_payee(self):
+        text = (
+            'Payment recipient: Ridgeway Holdings Ltd\n'
+            'An advance payment guarantee has been issued and is payable to Buyer.'
+        )
+        facts = extract_facts(text)
+        self.assertEqual(facts['payment']['value'], 'Ridgeway Holdings Ltd')
+        self.assertEqual(facts['backstop']['state'], 'covered')
