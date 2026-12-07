@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, closing
+from ipaddress import ip_address
 import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from collections.abc import Callable
 from review_contract import english_review
 from structmem.prepayment import review_prepayment
 
@@ -14,245 +18,1554 @@ from structmem.api import StructMemService
 from structmem.llm_client import OpenAICompatClient, load_dotenv
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+DEMO_PACKS = ("project-decisions", "analogy-smokescreen")
+PACK_HEADER = "X-StructMem-Pack"
+PICKER_HEADER = "X-StructMem-Local-UI"
 
-HTML_UI = """<!doctype html>
+HTML_UI = r"""<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>StructMem on Neo4j Relate — Proposal &amp; Contract Decision Memory</title>
-<style>
-  body { font-family: system-ui, -apple-system, sans-serif; max-width: 1020px; margin: 24px auto; padding: 0 18px; background: #faf9f6; color: #1f2328; }
-  h1 { margin-bottom: 4px; }
-  .sub { color: #57606a; margin-top: 0; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 16px; }
-  .card { background: #fff; border: 1px solid #d8dee4; border-radius: 10px; padding: 16px; }
-  textarea, input, select { width: 100%; box-sizing: border-box; margin: 4px 0 10px; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-family: inherit; }
-  button { background: #0f766e; color: #fff; border: 0; padding: 9px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }
-  button:hover { background: #115e59; }
-  pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; white-space: pre-wrap; max-height: 420px; }
-  #reviewOut { white-space: pre-wrap; }
-  .pill { display: inline-block; background: #e6f4f1; color: #0f766e; padding: 3px 9px; border-radius: 999px; font-size: 12px; margin-right: 6px; }
-  .demo { margin: 20px 0; }
-  .demo h2 { margin-top: 0; }
-  .demo-results { display: grid; gap: 8px; }
-  .demo-results article { border-top: 1px solid #d8dee4; padding: 9px 0; }
-  .demo-results p { margin: 5px 0; }
-  @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
-</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StructMem on Neo4j Relate</title>
+<style>html{color-scheme:light dark}body{margin:0}</style>
 </head>
 <body>
-  <h1>StructMem on Neo4j Relate</h1>
-  <p class="sub">Single-user local <code>.rl</code> Cypher 25 memory: bring past postmortem quotes &amp; missing-evidence checks into the next contract decision.</p>
-  <div id="stats">Loading Relate graph stats...</div>
-
-  <section class="card demo" aria-labelledby="prepayment-title">
-    <h2 id="prepayment-title">Prepayment review</h2>
-    <label for="prepaymentText">Contract text</label>
-    <textarea id="prepaymentText" rows="7" placeholder="Paste the payment, delivery, refund and security clauses"></textarea>
-    <button type="button" onclick="runPrepayment(true)">Run example</button>
-    <button type="button" onclick="runPrepayment(false)">Review contract</button>
-    <p id="prepaymentStatus" role="status"></p>
-    <div id="prepaymentResults" class="demo-results"></div>
-  </section>
-
-  <details><summary>Memory and graph tools</summary>
-  <div class="grid">
-    <div class="card">
-      <h3>1. Record a Postmortem (<code>POST /add</code>)</h3>
-      <label>Original Quote / Raw Text (paste raw paragraph alone — Box B auto-extracts structured fields)</label>
-      <textarea id="raw" rows="4">Postmortem (2025 Channel Review): Our reseller swept upfront annual fees into its parent holding account while leaving 100% of SLA refund liabilities in a small local subsidiary. We lost $18k when the subsidiary wound down. Afterward we added a mandatory rule: require parent joint guarantee or third-party escrow whenever collection entity differs from refund entity.</textarea>
-      <label>Source / Provenance</label>
-      <input id="src" value="review://2025-q2-channel-postmortem" />
-      <details style="margin:6px 0 10px;">
-        <summary style="cursor:pointer;color:#0f766e;font-size:13px;">Optional manual overrides (leave blank to test Box B auto-extraction)</summary>
-        <label>Title</label>
-        <input id="title" value="" placeholder="Auto-extracted from raw_text" />
-        <label>Concrete Fact</label>
-        <input id="fact" value="" placeholder="Auto-extracted from raw_text" />
-        <label>Trigger Condition / Boundary</label>
-        <input id="trig" value="" placeholder="Auto-extracted from raw_text" />
-        <label>Outcome or Verdict</label>
-        <input id="out" value="" placeholder="Auto-extracted from raw_text" />
-        <label>Changed Clause</label>
-        <input id="clause" value="" placeholder="Auto-extracted from raw_text" />
-        <label>Mechanism ID</label>
-        <input id="mid" value="" placeholder="Auto-routed (e.g. B37a)" />
-      </details>
-      <button onclick="runAdd()">Submit to Box B + Admission Gate</button>
-      <pre id="addOut">Submit once -> 'stored'. Submit again -> 'duplicate' (same ID). Clear fields -> 'needs_info'.</pre>
+<div id="structmem-review-desk" lang="en">
+  <header class="top">
+    <div class="brand"><span class="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span><div><strong>StructMem</strong><small>on Neo4j Relate</small></div></div>
+    <div class="pack-controls"><label id="packControl" hidden>Mechanism pack
+      <select id="packChoice"></select></label><button type="button" id="browseGraphFile" hidden>Open .rl…</button><div class="pack" id="pack" aria-live="polite"></div></div>
+  </header>
+  <div id="stats" class="stats" aria-label="Relate graph statistics"></div>
+  <p id="packStatus" role="status"></p>
+  <main>
+  <div class="desk" id="reviewView" hidden>
+    <div class="explorer-nav"><button type="button" id="returnGraph">← Mechanism graph</button></div>
+    <div id="contractWorkflow">
+    <div class="intro"><h1>Prepayment review</h1><p>Trace who gets paid, who owes the refund, and what protects the advance.</p></div>
+    <div class="controls" aria-label="Contract examples">
+      <button class="primary" type="button" data-case="split">Run example</button>
+      <button type="button" data-case="safe">Real US SEC clause (Retained)</button>
+      <button type="button" data-case="guarantee">Real Public Guarantee (Backstopped)</button>
+      <button class="edit" type="button" id="openContract" aria-controls="contractEditor" aria-expanded="false">Review contract</button>
     </div>
-
-    <div class="card">
-      <h3>2. Review a New Proposal (<code>POST /search</code>)</h3>
-      <label>New Contract / Proposal Context</label>
-      <textarea id="q" rows="5">New Proposal: The parent collects upfront payments. Refund liability stays in a local subsidiary.</textarea>
-      <label>Target Model Tier</label>
-      <select id="tier">
-        <option value="strong">strong (quote + boundaries + questions; model/user chooses)</option>
-        <option value="fast">fast (high-confidence direct citation)</option>
-      </select>
-      <label for="rule">Numerical rule (optional)</label>
-      <input id="rule" placeholder="B75 or B76" />
-      <label>Numerical inputs (optional JSON)</label>
-      <input id="b75" placeholder='{"total":10000,"actual_pos":10,"sensitivity":1.0,"fpr":0.01}' />
-      <details>
-        <summary>Confirm a directed condition</summary>
-        <label for="conditions">Condition ID, reviewer status, and quote from the proposal (JSON)</label>
-        <textarea id="conditions" rows="2"></textarea>
-      </details>
-      <button onclick="runSearch()">Query Relate (.rl)</button>
-      <p id="reviewOut" role="status"></p>
-      <details><summary>Response details</summary><pre id="searchOut"></pre></details>
+    <form id="contractEditor" class="editor" hidden>
+      <label for="prepaymentText">Contract text</label>
+      <textarea id="prepaymentText" rows="5" spellcheck="false" placeholder="Paste the payment, delivery, refund, and security clauses"></textarea>
+      <div class="editor-actions"><button class="primary" type="submit">Analyze text</button><span id="editorNote"></span></div>
+    </form>
+    <p id="prepaymentStatus" class="status" role="status"></p>
+    <p id="reviewError" class="error" role="alert" hidden></p>
+    <div id="prepaymentResults" hidden>
+      <section id="assessment" class="assessment" aria-label="Contract assessment">
+        <div><div id="assessmentBadge" class="verdict"></div><h2 id="assessmentTitle"></h2><p id="assessmentCheck"></p></div>
+        <div class="case-source" id="caseSource"></div>
+      </section>
+      <section id="facts" class="facts" aria-label="Evidence from the contract"></section>
+      <section class="graph" aria-labelledby="graphTitle">
+        <header class="section-head"><div><h2 id="graphTitle">Relate paths</h2><p id="graphSummary"></p></div><div class="key" aria-label="Relationship styles"><span><i></i>Assessment</span><span><i></i>Distinction</span><span><i></i>Trigger to verify</span></div></header>
+        <div id="graphFrame">
+          <svg id="reviewGraph" role="group" aria-label="Directed Relate graph"></svg>
+        </div>
+        <aside id="reviewNodePanel" class="review-node-panel" aria-labelledby="reviewNodeName" hidden>
+          <div class="review-node-top"><span>Node inspector</span><code id="reviewNodeId"></code>
+            <button type="button" id="clearReviewNode">Clear selection</button></div>
+          <div class="review-node-body" aria-live="polite">
+            <div><h3 id="reviewNodeName"></h3><p id="reviewNodeSummary"></p></div>
+            <div id="reviewNodeChecks" hidden><h3>Evidence to look for</h3><ul id="reviewNodeCheckRows"></ul></div>
+          </div>
+        </aside>
+        <footer class="graph-foot">
+          <div class="edge-evidence" id="edgeEvidence" aria-live="polite"></div>
+          <button type="button" class="overview-launch" id="openGraph" aria-controls="graphExplorer" disabled>
+            <svg id="overviewMap" width="75" height="43" aria-hidden="true"></svg>
+            <span><strong id="overviewTitle">Open full sphere ↗</strong><small id="overviewLabel">Loading mechanism graph…</small></span>
+          </button>
+        </footer>
+      </section>
+      <div class="followup">
+        <section class="findings" id="comparison"><h2>Compare the evidence</h2><div id="comparisonRows"></div></section>
+        <section class="findings checklist"><h2>What to verify next</h2><ol id="questionRows"></ol></section>
+      </div>
     </div>
+    </div>
+    <details class="tools">
+      <summary>Memory and graph tools</summary>
+      <div class="tool-grid">
+        <form id="addForm">
+          <h2>Record a postmortem <code>POST /add</code></h2>
+          <label for="raw">Original quote or raw text</label><textarea id="raw" rows="3"></textarea>
+          <label for="src">Source or provenance</label><input id="src">
+          <details><summary>Optional fields</summary>
+            <label for="title">Title</label><input id="title">
+            <label for="fact">Concrete fact</label><input id="fact">
+            <label for="trig">Trigger condition</label><input id="trig">
+            <label for="out">Outcome or verdict</label><input id="out">
+            <label for="clause">Changed clause</label><input id="clause">
+            <label for="mid">Mechanism ID</label><input id="mid">
+          </details>
+          <button type="submit">Add memory</button>
+          <pre id="addOut" aria-live="polite"></pre>
+        </form>
+        <form id="searchForm">
+          <h2>Search the graph <code>POST /search</code></h2>
+          <label for="q">Proposal or contract context</label><textarea id="q" rows="3"></textarea>
+          <label for="tier">Target model tier</label><select id="tier"><option value="strong">Strong</option><option value="fast">Fast</option></select>
+          <details><summary>Numerical inputs and directed conditions</summary>
+            <label for="rule">Numerical rule</label><input id="rule">
+            <label for="b75">Numerical inputs (JSON)</label><input id="b75">
+            <label for="conditions">Condition evidence (JSON)</label><textarea id="conditions" rows="2"></textarea>
+          </details>
+          <button type="submit">Query Relate (.rl)</button>
+          <p id="reviewOut" role="status"></p><pre id="searchOut" aria-live="polite"></pre>
+        </form>
+      </div>
+    </details>
   </div>
-  </details>
-
+  <section class="desk explorer" id="graphExplorer" aria-labelledby="explorerTitle" hidden>
+    <div class="explorer-nav"><div class="graph-actions"><button type="button" id="backReview">Contract and memory tools</button><button type="button" id="toggleSphere" aria-pressed="false">Show sphere</button></div><span id="explorerAssessment"></span></div>
+    <header class="explorer-intro"><div><h1 id="explorerTitle" tabindex="-1">Mechanism graph</h1><p id="explorerSummary"></p></div>
+      <div class="graph-pickers"><label class="path-picker" for="mechanismPicker">Find a mechanism<select id="mechanismPicker"></select></label>
+      <label class="path-picker" for="casePath">Highlight review path<select id="casePath"></select></label></div>
+    </header>
+    <div class="explorer-layout">
+      <section class="graph-map" aria-label="Complete loaded mechanism graph">
+        <div class="map-legend"><span><i class="legend-solid"></i>Evolution to check</span><span><i class="legend-dashed"></i>Distinction</span><span><i class="legend-muted"></i>Other graph links</span></div>
+        <svg id="mechanismMap" role="group" aria-label="Explore connected mechanism nodes"></svg>
+        <div id="sphereViewport" hidden><div class="sphere-turns" aria-label="Rotate the sphere">
+          <button type="button" data-sphere-turn="-1,0" aria-label="Rotate left">←</button>
+          <button type="button" data-sphere-turn="1,0" aria-label="Rotate right">→</button>
+          <button type="button" data-sphere-turn="0,-1" aria-label="Rotate up">↑</button>
+          <button type="button" data-sphere-turn="0,1" aria-label="Rotate down">↓</button>
+        </div><canvas id="sphereCanvas" aria-label="Drag to rotate. Use Find a mechanism to select by keyboard."></canvas>
+        <div id="sphereDomains" aria-label="Center on a domain" hidden></div></div>
+        <p id="mapStatus" role="status"></p>
+      </section>
+      <aside class="node-inspector" aria-labelledby="inspectorTitle">
+        <div class="inspector-top"><span>Node inspector</span><code id="inspectorId"></code></div>
+        <div class="inspector-main">
+          <p id="inspectorRole"></p>
+          <h2 id="inspectorTitle"></h2>
+          <p id="inspectorSummary"></p>
+          <section id="inspectorContext" hidden><h3 id="inspectorContextTitle"></h3><p id="inspectorContextText"></p><p id="inspectorContextEvidence"></p></section>
+          <section id="inspectorCards" hidden><h3>Anchored case cards</h3><div id="inspectorCardRows"></div></section>
+          <section id="inspectorChecks" hidden><h3>Evidence to look for</h3><ul id="inspectorCheckRows"></ul></section>
+        </div>
+        <div class="inspector-links" id="inspectorLinks"><h3>Connected nodes</h3><div id="inspectorNeighbors"></div><button type="button" id="showNodePaths">Show paths from this node</button></div>
+      </aside>
+    </div>
+  </section>
+  </main>
+</div>
+<style>
+#structmem-review-desk {
+  color-scheme: light dark;
+  --canvas: light-dark(#f2f5f8,#111823); --surface: light-dark(#fff,#182231); --raised: light-dark(#f6f8fa,#202d3d);
+  --ink: light-dark(#172538,#eef4fa); --muted: light-dark(#4e6074,#adbed0); --line: light-dark(#d8e1ea,#324257);
+  --accent: light-dark(#145aa2,#a4d0ff); --action: light-dark(#145aa2,#a4d0ff); --on-action: light-dark(#fff,#12243b);
+  --red: light-dark(#a52a3f,#ffa6b1); --green: light-dark(#166342,#83ddb1); --teal: light-dark(#12656a,#86dcd9);
+  --amber: light-dark(#855409,#f4cd82); --blue: light-dark(#205b9a,#a4d0ff);
+  --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  background: var(--canvas); color: var(--ink); min-width: 0;
+  font: 14px/1.48 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+#structmem-review-desk *, #structmem-review-desk *::before, #structmem-review-desk *::after { box-sizing: border-box; }
+#structmem-review-desk [hidden] { display: none !important; }
+#structmem-review-desk h1, #structmem-review-desk h2, #structmem-review-desk h3, #structmem-review-desk p { margin: 0; }
+#structmem-review-desk .top { padding: 13px clamp(14px,3vw,36px); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; justify-content: space-between; background: var(--surface); border-bottom: 1px solid var(--line); }
+#structmem-review-desk .brand { display: flex; align-items: center; gap: 10px; line-height: 1.12; }
+#structmem-review-desk .brand strong { display: block; font-size: 18px; letter-spacing: -.025em; }
+#structmem-review-desk .brand small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+#structmem-review-desk .brand-symbol { position: relative; width: 27px; height: 26px; color: var(--accent); }
+#structmem-review-desk .brand-symbol::before, #structmem-review-desk .brand-symbol::after { content: ''; position: absolute; left: 7px; top: 12px; width: 16px; border-top: 2px solid currentColor; transform-origin: left; transform: rotate(-31deg); }
+#structmem-review-desk .brand-symbol::after { transform: rotate(31deg); }
+#structmem-review-desk .brand-symbol span { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: currentColor; top: 9px; left: 2px; }
+#structmem-review-desk .brand-symbol span:nth-child(2) { top: 2px; left: 19px; }
+#structmem-review-desk .brand-symbol span:nth-child(3) { top: 17px; left: 19px; }
+#structmem-review-desk .pack, #structmem-review-desk .chip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 9px; }
+#structmem-review-desk .pack { padding: 5px 9px; color: var(--muted); font: 12px var(--mono); }
+#structmem-review-desk .pack:empty, #structmem-review-desk .status:empty, #structmem-review-desk pre:empty { display: none; }
+#structmem-review-desk .pack::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+#structmem-review-desk .stats, #structmem-review-desk .desk { max-width: 1320px; margin-inline: auto; padding-inline: clamp(12px,3vw,36px); }
+#structmem-review-desk .stats { display: flex; flex-wrap: wrap; gap: 6px; padding-block: 12px 3px; }
+#structmem-review-desk .chip { color: var(--muted); font-size: 11px; }
+#structmem-review-desk .chip strong { color: var(--ink); font: 600 12px var(--mono); }
+#structmem-review-desk code { font-family: var(--mono); }
+#structmem-review-desk .desk { display: grid; gap: 12px; padding-block: 14px 28px; }
+#structmem-review-desk .intro h1 { font-size: clamp(24px,3vw,33px); letter-spacing: -.045em; line-height: 1.16; }
+#structmem-review-desk .intro p { margin-top: 4px; color: var(--muted); }
+#structmem-review-desk .controls, #structmem-review-desk .editor-actions, #structmem-review-desk .key { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+#structmem-review-desk button, #structmem-review-desk input, #structmem-review-desk select, #structmem-review-desk textarea { color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 7px; font: inherit; }
+#structmem-review-desk button { padding: 7px 10px; min-height: 36px; font-size: 12px; font-weight: 650; cursor: pointer; }
+#structmem-review-desk button:hover, #structmem-review-desk button[aria-pressed=true] { border-color: var(--accent); }
+#structmem-review-desk button[aria-pressed=true]:not(.primary) { color: var(--accent); background: color-mix(in srgb,var(--accent) 7%,var(--surface)); }
+#structmem-review-desk button.primary { background: var(--action); color: var(--on-action); border-color: var(--action); }
+#structmem-review-desk button:disabled { cursor: default; opacity: .55; }
+#structmem-review-desk .edit { margin-inline-start: auto; color: var(--accent); }
+#structmem-review-desk :is(button, input, textarea, select, summary, g[role=button]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#structmem-review-desk .editor, #structmem-review-desk .tools, #structmem-review-desk .finding, #structmem-review-desk .facts article, #structmem-review-desk .graph, #structmem-review-desk .findings { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+#structmem-review-desk .editor, #structmem-review-desk .tools { padding: 12px; }
+#structmem-review-desk label { display: block; margin-top: 8px; font-weight: 650; font-size: 12px; }
+#structmem-review-desk input, #structmem-review-desk select, #structmem-review-desk textarea { width: 100%; margin: 4px 0 7px; padding: 7px; }
+#structmem-review-desk textarea { vertical-align: top; resize: vertical; }
+#structmem-review-desk .status, #structmem-review-desk #editorNote { color: var(--muted); font-size: 12px; }
+#structmem-review-desk .error { color: var(--red); }
+#structmem-review-desk #prepaymentResults { display: grid; gap: 12px; }
+#structmem-review-desk .assessment {
+  --state: var(--amber); padding: 13px 16px; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; background: color-mix(in srgb,var(--state) 8%,var(--surface));
+  border: 1px solid color-mix(in srgb,var(--state) 35%,var(--line)); border-inline-start: 4px solid var(--state); border-radius: 9px;
+}
+#structmem-review-desk [data-assessment=transferred] { --state: var(--red); }
+#structmem-review-desk [data-assessment=retained] { --state: var(--green); }
+#structmem-review-desk [data-assessment=backstopped] { --state: var(--teal); }
+#structmem-review-desk [data-assessment=agency] { --state: var(--blue); }
+#structmem-review-desk .verdict { color: var(--state); font-size: 11px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+#structmem-review-desk .assessment h2 { font-size: clamp(18px,2.45vw,24px); line-height: 1.25; margin-block: 3px; letter-spacing: -.03em; }
+#structmem-review-desk .assessment p { color: var(--muted); font-size: 12px; }
+#structmem-review-desk .case-source { max-width: 22ch; color: var(--muted); font-size: 11px; text-align: end; }
+#structmem-review-desk .facts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; align-items: start; }
+#structmem-review-desk .facts article { padding: 10px; min-width: 0; min-height: 119px; }
+#structmem-review-desk .facts article.split { border-top: 2px solid var(--red); }
+#structmem-review-desk .fact-caption { display: flex; flex-wrap: wrap; gap: 2px 8px; justify-content: space-between; color: var(--muted); font-size: 11px; font-weight: 650; }
+#structmem-review-desk .fact-caption span { color: var(--red); }
+#structmem-review-desk .fact-value { overflow-wrap: anywhere; padding-block: 5px; font-size: 14px; font-weight: 700; }
+#structmem-review-desk blockquote { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; border-inline-start: 2px solid var(--line); border-radius: 4px; background: var(--raised); color: var(--muted); padding: 6px 8px; font-size: 11px; }
+#structmem-review-desk .facts details { margin-top: 4px; font-size: 11px; color: var(--muted); }
+#structmem-review-desk .facts details[open] + blockquote { display: none; }
+#structmem-review-desk summary { cursor: pointer; }
+#structmem-review-desk .graph { min-width: 0; overflow: hidden; }
+#structmem-review-desk .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; padding: 10px 12px 0; }
+#structmem-review-desk h2 { font-size: 15px; line-height: 1.32; letter-spacing: -.015em; }
+#structmem-review-desk .section-head p { color: var(--muted); font-size: 11px; }
+#structmem-review-desk .key { color: var(--muted); font-size: 11px; gap: 10px; }
+#structmem-review-desk .key span { display: inline-flex; gap: 5px; align-items: center; }
+#structmem-review-desk .key i { width: 15px; border-top: 2px solid var(--accent); }
+#structmem-review-desk .key span:nth-child(2) i { border-top: 2px dashed var(--amber); }
+#structmem-review-desk .key span:nth-child(3) i { border-top-color: var(--red); }
+#structmem-review-desk #graphFrame { margin: 3px 9px 8px; }
+#structmem-review-desk .review-node-panel { margin:0 12px 12px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+#structmem-review-desk .review-node-top { display:flex; align-items:center; gap:8px; padding:8px 11px; background:var(--raised); color:var(--muted); font-size:11px; }
+#structmem-review-desk .review-node-top code { color:var(--accent); }
+#structmem-review-desk .review-node-top button { margin-inline-start:auto; }
+#structmem-review-desk .review-node-body { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); align-items:start; gap:10px; padding:11px; }
+#structmem-review-desk .review-node-body p, #structmem-review-desk .review-node-body ul { margin:4px 0 0; color:var(--muted); font-size:12px; }
+#structmem-review-desk .review-node-body ul { padding-inline-start:17px; }
+#structmem-review-desk .map-node-button[aria-pressed=true] rect { stroke:var(--accent); stroke-width:2; fill:color-mix(in srgb,var(--accent) 11%,var(--raised)); }
+#structmem-review-desk #reviewGraph { display: block; width: 100%; }
+#structmem-review-desk .edge-review { color: var(--accent); }
+#structmem-review-desk .edge-confuse { color: var(--amber); }
+#structmem-review-desk .edge-evolve { color: var(--red); }
+#structmem-review-desk .svg-edge { fill: none; stroke: currentColor; stroke-width: 1.7; }
+#structmem-review-desk .edge-confuse .svg-edge { stroke-dasharray: 5 4; }
+#structmem-review-desk .edge-hit { fill: none; stroke: transparent; stroke-width: 18; }
+#structmem-review-desk .edge-label { fill: currentColor; font: 600 11px var(--mono); }
+#structmem-review-desk .edge-label-bg { fill: var(--surface); }
+#structmem-review-desk g[role=button] { cursor: pointer; }
+#structmem-review-desk g[role=button]:is(:hover,[aria-pressed=true]) .svg-edge { stroke-width: 2.8; }
+#structmem-review-desk .svg-node { fill: var(--raised); stroke: var(--line); }
+#structmem-review-desk .svg-node.core { stroke: var(--accent); }
+#structmem-review-desk .node-id { fill: var(--ink); font: 700 13px var(--mono); }
+#structmem-review-desk .node-caption { fill: var(--muted); font-size: 10px; }
+#structmem-review-desk .edge-evidence { display: grid; gap: 2px; padding: 9px 12px; background: var(--raised); border-top: 1px solid var(--line); font-size: 12px; }
+#structmem-review-desk .edge-evidence strong { color: var(--ink); overflow-wrap: anywhere; }
+#structmem-review-desk .edge-evidence p { color: var(--muted); }
+#structmem-review-desk .graph-foot { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px; background: var(--raised); border-top: 1px solid var(--line); padding-right: 9px; }
+#structmem-review-desk .graph-foot .edge-evidence { border: 0; }
+#structmem-review-desk .overview-launch { display: flex; align-items: center; gap: 8px; text-align: start; min-width: 160px; color: var(--accent); }
+#structmem-review-desk .overview-launch span { display: grid; }
+#structmem-review-desk .overview-launch small { color: var(--muted); font-weight: 400; font-size: 11px; }
+#structmem-review-desk .explorer-nav, #structmem-review-desk .explorer-intro { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; }
+#structmem-review-desk .explorer-nav span, #structmem-review-desk .explorer-intro p, #structmem-review-desk #mapStatus { font-size: 12px; color: var(--muted); }
+#structmem-review-desk .explorer-intro h1 { font-size: clamp(23px,3vw,34px); line-height: 1.14; letter-spacing: -.04em; }
+#structmem-review-desk .path-picker { width: min(100%,375px); margin: 0; color: var(--muted); }
+#structmem-review-desk .path-picker select { margin-bottom: 0; }
+#structmem-review-desk .explorer-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(218px, .47fr); align-items: start; gap: 12px; }
+#structmem-review-desk .graph-map, #structmem-review-desk .node-inspector { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+#structmem-review-desk .graph-map { padding: 10px 10px 8px; }
+#structmem-review-desk .map-legend { color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; font-size: 11px; }
+#structmem-review-desk .map-legend span { display: inline-flex; align-items: center; gap: 4px; }
+#structmem-review-desk .map-legend i { width: 15px; border-top: 2px solid var(--red); }
+#structmem-review-desk .map-legend .legend-dashed { border-color: var(--amber); border-top-style: dashed; }
+#structmem-review-desk .map-legend .legend-muted { border-color: var(--line); }
+#structmem-review-desk #mechanismMap {
+  display: block; width: 100%; background: radial-gradient(circle,var(--line) .6px,transparent .9px) 0 0/14px 14px;
+  border-radius: 7px; margin-top: 7px;
+}
+#structmem-review-desk .network-base { color: var(--muted); opacity: .32; }
+#structmem-review-desk .network-warn { color: var(--red); }
+#structmem-review-desk .network-diff { color: var(--amber); }
+#structmem-review-desk .network-line { fill: none; stroke: currentColor; stroke-width: 1.1; }
+#structmem-review-desk .network-diff .network-line { stroke-dasharray: 5 4; }
+#structmem-review-desk .network-warn .network-line, #structmem-review-desk .network-diff .network-line { stroke-width: 2.5; }
+#structmem-review-desk .network-node circle { fill: var(--raised); stroke: var(--line); stroke-width: 1.1; }
+#structmem-review-desk .network-node.is-in-case circle { stroke: var(--accent); fill: color-mix(in srgb,var(--accent) 9%,var(--surface)); }
+#structmem-review-desk .network-node.is-current circle { stroke: var(--accent); stroke-width: 3; }
+#structmem-review-desk .network-node:hover circle { stroke: var(--accent); }
+#structmem-review-desk .network-node text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font: 650 11px var(--mono); pointer-events: none; }
+#structmem-review-desk .map-node-button:hover rect { stroke: var(--accent); }
+#structmem-review-desk #mapStatus { margin: 7px 0 0; }
+#structmem-review-desk .inspector-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--raised); padding: 10px 12px; border-bottom: 1px solid var(--line); }
+#structmem-review-desk .inspector-top span, #structmem-review-desk #inspectorRole { color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; }
+#structmem-review-desk .inspector-top code { padding: 4px 7px; color: var(--accent); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; font-weight: 750; }
+#structmem-review-desk .inspector-main, #structmem-review-desk .inspector-links { padding: 12px; }
+#structmem-review-desk #inspectorTitle { font-size: clamp(17px,2vw,22px); margin: 3px 0 6px; }
+#structmem-review-desk .inspector-main > p:not(#inspectorRole), #structmem-review-desk .inspector-main li { color: var(--muted); font-size: 12px; }
+#structmem-review-desk .inspector-main section { margin-top: 11px; }
+#structmem-review-desk .inspector-main h3, #structmem-review-desk .inspector-links h3 { margin-bottom: 5px; font-size: 12px; }
+#structmem-review-desk #inspectorContext { border-left: 2px solid var(--accent); background: var(--raised); padding: 7px 8px; }
+#structmem-review-desk #inspectorContext p { color: var(--muted); font-size: 11px; }
+#structmem-review-desk #inspectorContextEvidence:not(:empty) { margin-top: 5px; }
+#structmem-review-desk .inspector-main ul { margin: 0; padding-inline-start: 17px; }
+#structmem-review-desk .inspector-main li + li { margin-top: 4px; }
+#structmem-review-desk .inspector-links { border-top: 1px solid var(--line); }
+#structmem-review-desk #inspectorNeighbors { display: flex; flex-wrap: wrap; gap: 5px; }
+#structmem-review-desk #inspectorNeighbors button { min-height: 30px; font: 650 11px var(--mono); padding: 4px 7px; }
+#structmem-review-desk .followup, #structmem-review-desk .tool-grid { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap: 10px; }
+#structmem-review-desk .findings { padding: 12px; }
+#structmem-review-desk #comparisonRows { display: grid; gap: 8px; margin-top: 8px; }
+#structmem-review-desk .finding { padding: 8px; }
+#structmem-review-desk .finding.memory { background: color-mix(in srgb,var(--accent) 6%,var(--surface)); }
+#structmem-review-desk .finding h3 { font-size: 12px; }
+#structmem-review-desk .finding p, #structmem-review-desk .finding small { color: var(--muted); overflow-wrap: anywhere; font-size: 11px; }
+#structmem-review-desk .checklist ol { display: grid; gap: 9px; margin: 8px 0 0; padding-inline-start: 21px; font-size: 12px; }
+#structmem-review-desk .checklist li::marker { color: var(--accent); font-family: var(--mono); font-weight: 700; }
+#structmem-review-desk .tool-grid { margin-top: 12px; }
+#structmem-review-desk .tool-grid code { color: var(--muted); font-size: 11px; }
+#structmem-review-desk .tool-grid form > details { margin-block: 6px; }
+#structmem-review-desk pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--raised); padding: 8px; border-radius: 6px; }
+@media(max-width:700px) {
+  #structmem-review-desk .facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #structmem-review-desk .edit { margin-inline-start: 0; }
+  #structmem-review-desk .explorer-layout { grid-template-columns: 1fr; }
+}
+@media(max-width:540px) {
+  #structmem-review-desk .assessment { align-items: start; flex-direction: column; gap: 5px; }
+  #structmem-review-desk .case-source { max-width: none; text-align: start; }
+  #structmem-review-desk .followup, #structmem-review-desk .tool-grid { grid-template-columns: 1fr; }
+  #structmem-review-desk .graph-foot { grid-template-columns: 1fr; gap: 0; padding: 0 9px 9px; }
+  #structmem-review-desk .graph-foot .edge-evidence { padding-inline: 3px; }
+  #structmem-review-desk .overview-launch { justify-self: end; }
+}
+#structmem-review-desk .pack-controls, #structmem-review-desk .graph-actions, #structmem-review-desk .graph-pickers {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px;
+}
+#structmem-review-desk .pack-controls { min-width:0; max-width:100%; }
+#structmem-review-desk .pack-controls label { display:flex; align-items:center; gap:7px; margin:0; min-width:0; max-width:100%; }
+#structmem-review-desk .pack-controls select { width:auto; min-width:0; max-width:min(52vw,360px); margin:0; }
+#structmem-review-desk #packStatus { max-width:1320px; margin:auto; padding:6px clamp(12px,3vw,36px); color:var(--muted); }
+#structmem-review-desk #packStatus:empty { display:none; }
+#structmem-review-desk #contractWorkflow { display:grid; gap:12px; }
+#structmem-review-desk .graph-pickers { flex:0 1 580px; }
+#structmem-review-desk .graph-pickers label { flex:1 1 200px; min-width:0; }
+#structmem-review-desk #showNodePaths { margin-top:8px; }
+#structmem-review-desk #inspectorCardRows { display:grid; gap:6px; }
+#structmem-review-desk .memory-card { background:var(--raised); border:1px solid var(--line); border-radius:6px; padding:7px; }
+#structmem-review-desk .memory-card summary { font-weight:650; font-size:12px; }
+#structmem-review-desk .memory-card p, #structmem-review-desk .memory-card small { color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+#structmem-review-desk .memory-card p { margin-top:4px; }
+#structmem-review-desk .sphere-turns { display:flex; gap:5px; margin-top:7px; }
+#structmem-review-desk #sphereCanvas { display:block; width:100%; height:clamp(320px,45vw,475px); touch-action:none; cursor:grab; }
+#structmem-review-desk #sphereCanvas:active { cursor:grabbing; }
+#structmem-review-desk #sphereDomains { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:9px; }
+#structmem-review-desk #sphereDomains button { display:inline-flex; align-items:center; gap:6px; font-size:11px; padding:5px 8px; }
+#structmem-review-desk #sphereDomains i { width:7px; height:7px; border-radius:100%; background:var(--domain-color); flex:none; }
+@media(pointer:coarse) { #structmem-review-desk button { min-height: 44px; } }
+</style>
 <script>
-async function runPrepayment(example) {
-  const status = document.getElementById('prepaymentStatus');
-  const panel = document.getElementById('prepaymentResults');
-  const input = document.getElementById('prepaymentText');
-  const buttons = input.closest('section').querySelectorAll('button');
-  buttons.forEach(button => button.disabled = true);
-  panel.replaceChildren();
-  status.textContent = 'Reviewing contract…';
-  const section = (title, values) => {
-    if (!values.length) return;
-    const row = document.createElement('article');
-    const heading = document.createElement('strong');
-    heading.textContent = title;
-    row.append(heading);
-    for (const value of values) {
-      const paragraph = document.createElement('p');
-      paragraph.textContent = value;
-      row.append(paragraph);
+(() => {
+  'use strict';
+  const root = document.getElementById('structmem-review-desk');
+  let api;
+  function makeTransport(pack) {
+    async function request(path,body) {
+      const headers={};
+      if (pack) headers['X-StructMem-Pack']=pack;
+      if (body!==undefined) headers['Content-Type']='application/json';
+      if (path==='/graph/open-file') headers['X-StructMem-Local-UI']='1';
+      const response=await fetch(path,{cache:'no-store',headers,
+        method:body===undefined?'GET':'POST', body:body===undefined?undefined:JSON.stringify(body)});
+      const json=response.headers.get('content-type')?.includes('application/json');
+      const result=await (json?response.json():response.text());
+      if (!response.ok && path!=='/add') throw new Error(result.error || 'Request failed.');
+      return result;
     }
-    panel.append(row);
+    return {
+      packs:()=>request('/graph/packs'),
+      openFile:()=>request('/graph/open-file',{}),
+      context:()=>Promise.all([request('/health'),request('/graph/stats')]),
+      graph:()=>request('/graph/overview'),
+      memories:()=>request('/memories'),
+      sample:key=>request('/review_prepayment/example'+(key==='split'?'':'?case='+encodeURIComponent(key))),
+      review:text=>request('/review_prepayment',{text}),
+      post:request
+    };
+  }
+  const byId = id => root.querySelector('#' + id);
+  const create = (tag, value, className) => {
+    const node = document.createElement(tag);
+    if (value) node.textContent = value;
+    if (className) node.className = className;
+    return node;
   };
-  try {
-    if (example) {
-      const sample = await fetch('/review_prepayment/example');
-      if (!sample.ok) throw new Error('Could not load the example contract.');
-      input.value = await sample.text();
-    }
-    const response = await fetch('/review_prepayment', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({text: input.value})
+  const sourceLabels = {
+    split: 'Synthetic split-liability sample',
+    safe: 'SEC supply agreement · section 7.6',
+    guarantee: 'Fujian public procurement · clause excerpt',
+    custom: 'User-provided contract text'
+  };
+  const stateLabels = {transferred:'Entity Split',retained:'Liability Retained',backstopped:'Backstop Stated',agency:'Third-party Collection',insufficient:'Evidence Missing'};
+  const statusLabels = {covered:'Coverage stated',none:'No backstop stated',missing:'Unverified',unclear:'Needs clarification'};
+  const fieldLabels = {payment:'Payee',delivery:'Delivery',refund:'Refund',backstop:'Backstop'};
+  const statLabels = {mechanisms:'Mechanisms',confusable_edges:'CONFUSABLE_WITH',evolves_edges:'EVOLVES_TO',personal_memories:'Memories',verification_cache:'VerifyCache'};
+  const buttons = [...root.querySelectorAll('[data-case]')];
+  let graphData, selected, lastWidth = 0;
+  let network, reviewPaths = [], activePath = 'all', activeNode, lastLauncher;
+  let reviewNode = null, centeredNode = null;
+  const contractText = byId('prepaymentText');
+
+  function renderStatus(health, stats) {
+    const pack = health.mechanism_pack;
+    byId('pack').textContent = pack ? pack.id + ' @ ' + pack.version : '';
+    byId('stats').replaceChildren(...Object.entries(statLabels).flatMap(([key, label]) => {
+      if (typeof stats[key] !== 'number') return [];
+      const chip = create('span', '', 'chip');
+      chip.append(create(key.endsWith('_edges') ? 'code' : 'span', label), create('strong', String(stats[key])));
+      return [chip];
+    }));
+  }
+
+  function renderFacts(review) {
+    const split = review.assessment === 'transferred';
+    byId('facts').replaceChildren(...Object.entries(fieldLabels).map(([key, label]) => {
+      const fact = review.facts[key];
+      const splitField = split && (key === 'payment' || key === 'refund');
+      const card = create('article', '', splitField ? 'split' : '');
+      const heading = create('h3', label, 'fact-caption');
+      if (splitField) heading.append(create('span', 'Entity Split'));
+      const value = key === 'backstop' ? statusLabels[fact.state] || fact.value : fact.value;
+      card.append(heading, create('p', value || 'Unverified', 'fact-value'));
+      if (fact.quote) {
+        const quote = create('blockquote', fact.quote);
+        if (fact.quote.length <= 138) card.append(quote);
+        else {
+          const disclosure = create('details');
+          disclosure.append(create('summary', 'Read original clause'), quote);
+          const preview = create('blockquote', fact.quote.slice(0,112)+'…');
+          preview.setAttribute('aria-hidden','true');
+          card.append(disclosure, preview);
+        }
+      }
+      return card;
+    }));
+  }
+
+  function svgItem(tag, attrs, value) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, val] of Object.entries(attrs)) node.setAttribute(name, String(val));
+    if (value) node.textContent = value;
+    return node;
+  }
+
+  function pathsFor(review) {
+    const main = {key:'main', from:review.match.id, label:review.match.edge, to:review.match.mechanism, detail:review.match.check, type:'review'};
+    const distinctions = review.confusable_paths.map((item, i) => {
+      const [from, label, to] = item.path;
+      return {key:'distinction-'+i, from, label, to, detail:item.separator_question, type:'confuse'};
     });
-    const review = await response.json();
-    if (!response.ok) throw new Error(review.error);
-    status.textContent = review.match.title;
-    const labels = {payment: 'Payee', delivery: 'Delivery', refund: 'Refund', backstop: 'Backstop'};
-    section('Contract evidence', Object.entries(review.facts).map(([key, fact]) =>
-      labels[key] + ': ' + (fact.value || 'Unverified') + (fact.quote ? ' — ' + fact.quote : '')));
-    section('Past review from another industry', review.past_memories.map(memory => memory.source + ' — ' + memory.raw_text));
-    section('Relate paths', [
-      review.match.id + ' → ' + review.match.edge + ' → ' + review.match.mechanism,
-      ...review.confusable_paths.map(p => p.path.join(' → ') + ' — ' + p.separator_question),
-      ...review.evolution_paths.flatMap(p => [
-        p.path.join(' → ') + ' — Check trigger: ' + p.trigger + ' Evidence: ' + p.evidence_check,
-        ...p.next_checks.map(n => n.path.join(' → ') + ' — Check trigger: ' + n.trigger + ' Evidence: ' + n.evidence_note)
-      ])
-    ]);
-    section('Contrasting examples', review.counterexamples.map(item => item.excerpt));
-    section('What to verify next', review.questions);
-  } catch (error) {
-    status.textContent = String(error.message || error);
-  } finally {
-    buttons.forEach(button => button.disabled = false);
+    const warnings = review.evolution_paths.map((item, i) => {
+      const [from, label, to] = item.path;
+      return {key:'warning-'+i, from, label, to, detail:item.trigger, evidence:item.evidence_check, type:'evolve',
+        next:item.next_checks.map((next, j) => {
+          const [source, edge, target] = next.path.slice(-3);
+          return {key:'warning-'+i+'-'+j, from:source, label:edge, to:target, detail:next.trigger, evidence:next.evidence_note, type:'evolve'};
+        })};
+    });
+    return {main, distinctions, warnings};
   }
-}
 
-async function refreshStats() {
-  const r = await fetch('/graph/stats');
-  const d = await r.json();
-  document.getElementById('stats').innerHTML =
-    `<span class="pill">Mechanisms: ${d.mechanisms}</span>` +
-    `<span class="pill">CONFUSABLE_WITH: ${d.confusable_edges}</span>` +
-    `<span class="pill">EVOLVES_TO: ${d.evolves_edges}</span>` +
-    `<span class="pill">PersonalMemories: ${d.personal_memories}</span>` +
-    `<span class="pill">VerifyCache: ${d.verification_cache}</span>`;
-}
-async function runAdd() {
-  const r = await fetch('/add', {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({
-      title: document.getElementById('title').value,
-      raw_text: document.getElementById('raw').value,
-      source: document.getElementById('src').value,
-      fact: document.getElementById('fact').value,
-      trigger_condition: document.getElementById('trig').value,
-      outcome_or_verdict: document.getElementById('out').value,
-      changed_clause: document.getElementById('clause').value,
-      mechanism_id: document.getElementById('mid').value.trim() || undefined,
-    })
-  });
-  document.getElementById('addOut').textContent = JSON.stringify(await r.json(), null, 2);
-  refreshStats();
-}
-async function runSearch() {
-  let slots = null;
-  const rawSlots = document.getElementById('b75').value.trim();
-  if (rawSlots) { try { slots = JSON.parse(rawSlots); } catch (e) { alert('Invalid JSON'); return; } }
-  let conditionEvidence = null;
-  const rawEvidence = document.getElementById('conditions').value.trim();
-  if (rawEvidence) { try { conditionEvidence = JSON.parse(rawEvidence); } catch (e) { alert('Invalid condition JSON'); return; } }
-  const r = await fetch('/search', {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({
-      query: document.getElementById('q').value,
-      target_tier: document.getElementById('tier').value,
-      axiom_inputs: slots,
-      axiom_id: document.getElementById('rule').value.trim() || undefined,
-      condition_evidence: conditionEvidence,
-      input_source: 'ui://proposal-review'
-    })
-  });
-  const result = await r.json();
-  document.getElementById('searchOut').textContent = JSON.stringify(result, null, 2);
-  const review = result.payment_liability_review;
-  const messages = [];
-  if (review?.status === 'separated') messages.push('Payment and refund are assigned to different entities.');
-  if (review?.status === 'retained') messages.push('The payment recipient also bears the quoted obligation.');
-  for (const item of [...(review?.payment_recipients ?? []), ...(review?.refund_obligors ?? [])]) {
-    messages.push(item.quote);
-  }
-  if (result.missing_evidence_questions?.length) messages.push(result.missing_evidence_questions[0]);
-  const memory = result.recalled_memories?.[0];
-  if (memory) messages.push('Past case: ' + memory.raw_text);
-  for (const path of result.confirmed_evolution_paths ?? []) {
-    messages.push('Directed path: ' + path.mechanism_ids.join(' → '));
-    if (path.recalled_memories.length) messages.push('Past case: ' + path.recalled_memories[0].raw_text);
-    for (const check of path.next_checks.filter(item => item.trigger_status === 'unverified_check_needed')) {
-      messages.push(check.check_question);
+  function selectEdge(edge, syncPath = true) {
+    selected = edge.key;
+    byId('reviewGraph').querySelectorAll('[data-edge]').forEach(mark => mark.setAttribute('aria-pressed', String(mark.dataset.edge === selected)));
+    const parts = [create('strong', [edge.from,edge.label,edge.to].join(' → ')),create('p', edge.detail)];
+    if (edge.evidence) parts.push(create('p', edge.evidence));
+    byId('edgeEvidence').replaceChildren(...parts);
+    if (syncPath) {
+      const path = reviewPaths.find(option => option.key !== 'all' && option.edges.includes(edge));
+      if (path) activePath = path.key;
+      refreshOverview();
     }
   }
-  document.getElementById('reviewOut').textContent = messages.join('\\n\\n') || result.route?.reason || result.error || 'Review complete.';
-  refreshStats();
-}
-refreshStats();
+
+  function renderGraph(force) {
+    if (!graphData) return;
+    const width = Math.floor(byId('graphFrame').clientWidth);
+    if (width < 200 || (!force && lastWidth === width)) return;
+    lastWidth = width;
+    const {main, distinctions, warnings} = graphData;
+    const svg = byId('reviewGraph');
+    const defs = svgItem('defs', {});
+    for (const kind of ['review','confuse','evolve']) {
+      const marker = svgItem('marker',{id:'structmem-arrow-'+kind,viewBox:'0 0 8 8',refX:7,refY:4,markerWidth:6,markerHeight:6,orient:'auto',class:'edge-'+kind});
+      marker.append(svgItem('path',{d:'M0 0 8 4 0 8Z',fill:'currentColor'}));
+      defs.append(marker);
+    }
+    svg.replaceChildren(defs);
+    const links = svgItem('g', {});
+    const nodes = svgItem('g', {'pointer-events':'none'});
+    svg.append(links,nodes);
+    function drawNode(id, x, y, w, caption, core) {
+      const h = caption ? 42 : 29;
+      const group = svgItem('g',{});
+      if (network?.nodes.has(id)) {
+        group.setAttribute('class','map-node-button');
+        group.setAttribute('pointer-events','auto');
+        group.setAttribute('data-review-node',id);
+        group.setAttribute('aria-pressed',String(reviewNode===id));
+        activate(group,'Inspect '+id, () => selectReviewNode(id));
+      }
+      group.append(svgItem('rect',{x,y:y-h/2,width:w,height:h,rx:6,class:core?'svg-node core':'svg-node'}));
+      group.append(svgItem('text',{x:x+w/2,y:y+(caption?0:4.5),'text-anchor':'middle',class:'node-id'},id));
+      if (caption) group.append(svgItem('text',{x:x+w/2,y:y+14,'text-anchor':'middle',class:'node-caption'},caption));
+      nodes.append(group);
+    }
+    function drawLink(edge, x, y, toX, toY, labelY) {
+      const group = svgItem('g',{class:'edge-'+edge.type,'data-edge':edge.key});
+      const interactive = edge.type !== 'review';
+      if (interactive) {
+        group.setAttribute('role','button');
+        group.setAttribute('tabindex','0');
+        group.setAttribute('aria-label',[edge.from,edge.label,edge.to].join(' '));
+        group.setAttribute('aria-pressed',String(edge.key===selected));
+        group.addEventListener('click', () => selectEdge(edge));
+        group.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectEdge(edge); }
+        });
+      }
+      const span = toX-x;
+      const elbow = x + span*.16;
+      const d = y === toY ? 'M'+x+' '+y+' H'+(toX-3) :
+        'M'+x+' '+y+' H'+elbow+' L'+(elbow+17)+' '+toY+' H'+(toX-3);
+      const textX = x + span*(y === toY ? .5 : .57);
+      const labelW = edge.label.length*6.65+11;
+      group.append(svgItem('path',{d,class:'svg-edge','marker-end':'url(#structmem-arrow-'+edge.type+')'}));
+      if (interactive) group.append(svgItem('path',{d,class:'edge-hit'}));
+      group.append(svgItem('rect',{x:textX-labelW/2,y:labelY-12,width:labelW,height:15,rx:3,class:'edge-label-bg'}));
+      group.append(svgItem('text',{x:textX,y:labelY,'text-anchor':'middle',class:'edge-label'},edge.label));
+      links.append(group);
+    }
+    let height;
+    if (width < 760) {
+      const allEdges = [main,...distinctions,...warnings.flatMap(edge => [edge,...edge.next])];
+      const side = width < 350 ? 12 : 18;
+      const nodeWidth = width < 350 ? 96 : 112;
+      allEdges.forEach((edge, i) => {
+        const y = 40+i*63;
+        drawNode(edge.from, side, y, nodeWidth, i===0?'Contract assessment':'',i>0 && edge.from===main.to);
+        drawNode(edge.to, width-side-nodeWidth, y, nodeWidth, i===0?'Core mechanism':'',i===0);
+        drawLink(edge,side+nodeWidth,y,width-side-nodeWidth,y,y-25);
+      });
+      height = allEdges.length*63+10;
+    } else {
+      const top = 28, gap = 46;
+      const coreY = top+Math.max(1,distinctions.length)*gap;
+      const firstX = Math.round(width*.65), secondX = width-89;
+      const coreX = Math.max(270,Math.round(width*.29)), coreW = 99;
+      const assessmentX = 8, assessmentW = 132, neighborW = 66;
+      drawNode(main.from,assessmentX,coreY,assessmentW,'Contract assessment',false);
+      drawNode(main.to,coreX,coreY,coreW,'Core mechanism',true);
+      drawLink(main,assessmentX+assessmentW,coreY,coreX,coreY,coreY-6);
+      distinctions.forEach((edge, i) => {
+        const y = top+i*gap;
+        drawNode(edge.to,firstX,y,neighborW,'',false);
+        drawLink(edge,coreX+coreW,coreY,firstX,y,y-6);
+      });
+      let y = coreY+gap;
+      for (const edge of warnings) {
+        drawNode(edge.to,firstX,y,neighborW,'',false);
+        drawLink(edge,coreX+coreW,coreY,firstX,y,y-6);
+        edge.next.forEach((next,i) => {
+          const targetY = y+i*gap;
+          drawNode(next.to,secondX,targetY,72,'',false);
+          drawLink(next,firstX+neighborW,y,secondX,targetY,targetY-6);
+        });
+        y += Math.max(1, edge.next.length)*gap;
+      }
+      height = warnings.length ? y-8 : coreY+30;
+    }
+    svg.setAttribute('viewBox','0 0 '+width+' '+height);
+    svg.style.height = height + 'px';
+  }
+
+  function activate(mark, label, action) {
+    mark.setAttribute('role','button');
+    mark.setAttribute('tabindex','0');
+    mark.setAttribute('aria-label',label);
+    mark.addEventListener('click', action);
+    mark.addEventListener('keydown', event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      event.preventDefault();
+      action();
+    });
+  }
+
+  const relationKey = edge => JSON.stringify([edge.from,edge.label,edge.to]);
+
+  function makeReviewPaths(data) {
+    const path = (edges, kind) => ({
+      key:edges.at(-1).key, edges,
+      label:[edges[0].from,...edges.map(edge => edge.to)].join(' → ')+' · '+kind
+    });
+    const paths = [
+      ...data.warnings.flatMap(edge => edge.next.length
+        ? edge.next.map(next => path([edge,next],'Evolution'))
+        : [path([edge],'Evolution')]),
+      ...data.distinctions.map(edge => path([edge],'Distinction'))
+    ];
+    return [{key:'all',edges:paths.flatMap(item => item.edges),label:'All current review paths'},...paths];
+  }
+
+  function overviewPositions(width, height, radius) {
+    const positions = new Map();
+    const visible = availableMapNodes();
+    if(centeredNode) {
+      positions.set(centeredNode,[width/2,height/2]);
+      const around=visible.filter(id=>id!==centeredNode);
+      around.forEach((id,i)=>{
+        const angle=-Math.PI/2+i*2*Math.PI/around.length;
+        positions.set(id,[width/2+Math.cos(angle)*(width/2-radius-13),
+          height/2+Math.sin(angle)*(height/2-radius-13)]);
+      });
+      return positions;
+    }
+    const core = graphData.main.to;
+    const outgoing = network.edges.filter(edge => edge.label === 'EVOLVES_TO');
+    const candidates = outgoing.filter(edge => edge.from === core);
+    const pivot = candidates.find(edge => outgoing.some(next => next.from === edge.to && next.to !== core))?.to;
+    const end = outgoing.find(edge => edge.from === pivot && edge.to !== core)?.to;
+    const gap = radius + 5;
+    if(visible.length===1) return new Map([[visible[0],[width/2,height/2]]]);
+    if (network.nodes.has(core)) positions.set(core,[width*.29,height*.55]);
+    if (pivot && pivot !== core) positions.set(pivot,[width*.53,height*.50]);
+    if (end && !positions.has(end)) positions.set(end,[width*.77,height*.52]);
+    const ring = visible.filter(id => !positions.has(id));
+    const seat = (index, count, x, y) => {
+      const angle = -Math.PI*.94 + index*Math.PI*2/count;
+      return [width/2+Math.cos(angle)*x, height/2+Math.sin(angle)*y];
+    };
+    const outer = Math.min(14,ring.length);
+    ring.forEach((id,index) => positions.set(id, index < outer
+      ? seat(index,outer,width/2-gap,height/2-gap)
+      : seat(index-outer,ring.length-outer,width*.29,height*.28)));
+    return positions;
+  }
+
+  function overviewCurve(from, to, radius, bend) {
+    const [ax,ay] = from, [bx,by] = to;
+    const length = Math.hypot(bx-ax,by-ay) || 1;
+    const offsetX = (by-ay)/length*bend, offsetY = (ax-bx)/length*bend;
+    const cx = (ax+bx)/2+offsetX, cy = (ay+by)/2+offsetY;
+    const distanceFrom = Math.hypot(cx-ax,cy-ay) || 1, distanceTo = Math.hypot(cx-bx,cy-by) || 1;
+    const start = [ax+(cx-ax)*radius/distanceFrom,ay+(cy-ay)*radius/distanceFrom];
+    const target = [bx+(cx-bx)*(radius+2)/distanceTo,by+(cy-by)*(radius+2)/distanceTo];
+    return 'M'+start.join(' ')+' Q'+cx+' '+cy+' '+target.join(' ');
+  }
+
+  function activeReviewPath() {
+    return reviewPaths.find(path => path.key === activePath) || reviewPaths[0];
+  }
+
+  function renderOverviewMap(svg, mini) {
+    const width = mini ? 96 : Math.round(svg.clientWidth);
+    if (width < 75 || !graphData || !network) return;
+    const height = mini ? 56 : Math.max(385, Math.min(550,width*.77));
+    const radius = mini ? 2.7 : width < 390 ? 15 : 19;
+    const nodes = overviewPositions(width,height,radius);
+    const route = activeReviewPath();
+    const highlighted = new Set(route.edges.map(relationKey));
+    const focused = new Set([graphData.main.to,...route.edges.flatMap(edge => [edge.from,edge.to])]);
+    const suffix = mini ? 'mini' : 'map';
+    const edges = network.edges.filter(edge => nodes.has(edge.from) && nodes.has(edge.to) && edge.from !== edge.to);
+    const defs = svgItem('defs',{});
+    for (const kind of ['base','warn','diff']) {
+      const marker = svgItem('marker',{id:'overview-'+suffix+'-'+kind,viewBox:'0 0 8 8',refX:7,refY:4,markerWidth:5,markerHeight:5,orient:'auto',class:'network-'+kind});
+      marker.append(svgItem('path',{d:'M0 0 8 4 0 8Z',fill:'currentColor'}));
+      defs.append(marker);
+    }
+    svg.replaceChildren(defs);
+    const backdrop = svgItem('g',{}), overlay = svgItem('g',{});
+    svg.append(backdrop,overlay);
+    for (const edge of edges) {
+      const active = highlighted.has(relationKey(edge));
+      const kind = active ? edge.label === 'EVOLVES_TO' ? 'warn' : 'diff' : 'base';
+      const link = svgItem('g',{class:'network-'+kind});
+      const bend = (mini ? 3 : 13) * (edge.label === 'CONFUSABLE_WITH' ? -1 : 1);
+      const data = {d:overviewCurve(nodes.get(edge.from),nodes.get(edge.to),radius,bend),class:'network-line'};
+      if (!mini) data['marker-end'] = 'url(#overview-'+suffix+'-'+kind+')';
+      link.append(svgItem('path',data));
+      (active ? overlay : backdrop).append(link);
+    }
+    for (const [id,[x,y]] of nodes) {
+      const focus = focused.has(id) ? ' is-in-case' : '';
+      const current = !mini && activeNode === id ? ' is-current' : '';
+      const mark = svgItem('g',{class:'network-node'+focus+current});
+      mark.append(svgItem('circle',{cx:x,cy:y,r:radius}));
+      if (!mini) {
+        mark.append(svgItem('text',{x,y},id));
+        mark.setAttribute('data-mechanism',id);
+        mark.setAttribute('aria-pressed',String(activeNode === id));
+        activate(mark,id+' · '+network.nodes.get(id).name,() => inspectNode(id,true));
+      }
+      svg.append(mark);
+    }
+    svg.setAttribute('viewBox','0 0 '+width+' '+height);
+    if (!mini) {
+      svg.style.height = height+'px';
+      updateGraphSummary(nodes.size,edges.length,centeredNode?' · Centered on '+centeredNode:'');
+    }
+  }
+
+  function inspectNode(id, moveFocus = false) {
+    const node = network.nodes.get(id);
+    if (!node) return;
+    activeNode = id;
+    byId('mechanismPicker').value=id;
+    displayCards(id);
+    renderSphereSoon();
+    byId('inspectorId').textContent = id;
+    byId('inspectorTitle').textContent = node.name;
+    byId('inspectorSummary').textContent = node.summary;
+    const route = activeReviewPath();
+    const incident = route.edges.filter(edge => edge.to === id || edge.from === id);
+    const relevant = incident.find(edge => edge.to === id) || incident[0];
+    const role = id === graphData.main.to ? 'Core mechanism' : relevant ? 'On highlighted path' : 'In mechanism pack';
+    byId('inspectorRole').textContent = node.domain_id ? [role,node.domain_id,node.domain_name].filter(Boolean).join(' · ') : role;
+    byId('inspectorContext').hidden = !relevant;
+    if (relevant) {
+      byId('inspectorContextTitle').textContent = relevant.type === 'evolve' ? 'Trigger to verify' : 'Distinction to check';
+      byId('inspectorContextText').textContent = relevant.detail;
+      byId('inspectorContextEvidence').textContent = relevant.evidence || '';
+    }
+    byId('inspectorChecks').hidden = !node.required_evidence.length;
+    byId('inspectorCheckRows').replaceChildren(...node.required_evidence.map(line => create('li',line)));
+    const neighbors = new Map();
+    for (const edge of network.edges.filter(edge => edge.from === id || edge.to === id)) {
+      const other = edge.from === id ? edge.to : edge.from;
+      const direction = edge.from === id ? '→' : '←';
+      const key = direction+other;
+      if (neighbors.has(key) || !network.nodes.has(other)) continue;
+      const button = create('button',direction+' '+other);
+      button.type = 'button';
+      button.setAttribute('aria-label',direction+' '+other+' · '+network.nodes.get(other).name);
+      button.addEventListener('click', () => inspectNode(other,true));
+      neighbors.set(key,button);
+    }
+    byId('inspectorLinks').hidden = !neighbors.size;
+    byId('inspectorNeighbors').replaceChildren(...neighbors.values());
+    const svg = byId('mechanismMap');
+    svg.querySelectorAll('[data-mechanism]').forEach(mark => {
+      const selectedNode = mark.dataset.mechanism === id;
+      mark.classList.toggle('is-current',selectedNode);
+      mark.setAttribute('aria-pressed',String(selectedNode));
+      if (selectedNode && moveFocus) mark.focus({preventScroll:true});
+    });
+  }
+
+  function updateGraphSummary(nodes, edges, suffix = '') {
+    byId('explorerSummary').textContent = nodes+' '+(nodes===1?'mechanism':'mechanisms')
+      +' · '+edges+' directed '+(edges===1?'relationship':'relationships')+suffix;
+  }
+
+  function refreshOverview() {
+    if (!network || !graphData) return;
+    const option = activeReviewPath();
+    const hasWarnings = graphData.warnings.length > 0;
+    const hasActiveWarning = option.edges.some(edge => edge.type === 'evolve');
+    updateGraphLauncher();
+    renderOverviewMap(byId('overviewMap'),true);
+    if (byId('graphExplorer').hidden) return;
+    byId('casePath').value = option.key;
+    byId('mapStatus').textContent = spherical ? 'Full sphere. Drag to rotate or use the arrow controls.' : hasActiveWarning ? 'Highlighted evolution edges show conditions to verify.'
+      : hasWarnings ? 'Highlighted links show distinctions for this path.' : graphData.distinctions.length ? 'Highlighted links show distinctions to check.' : network.nodes.size > 26 ? 'Local view. Find a mechanism or switch to the full sphere.' : 'Select a mechanism to inspect its cases and available paths.';
+    if (spherical) {
+      updateGraphSummary(network.nodes.size,network.edges.length);
+      renderSphereSoon();
+    } else {
+      renderOverviewMap(byId('mechanismMap'),false);
+    }
+    inspectNode(activeNode || graphData.main.to);
+  }
+
+  function openExplorer(id, launcher) {
+    if (!network || !graphData) return;
+    lastLauncher = launcher;
+    activeNode = id || activeNode || graphData.main.to;
+    byId('reviewView').hidden = true;
+    byId('graphExplorer').hidden = false;
+    byId('explorerAssessment').textContent = byId('assessmentTitle').textContent;
+    populatePaths();
+    refreshOverview();
+    if (launcher) byId('explorerTitle').focus({preventScroll:true});
+  }
+
+  function updateGraphLauncher() {
+    byId('overviewTitle').textContent=reviewNode?'Open graph around '+reviewNode+' ↗':'Open full sphere ↗';
+    byId('overviewLabel').textContent=reviewNode ? network.nodes.get(reviewNode)?.name || ''
+      : (network?.nodes.size || 0)+' mechanisms · 3D overview';
+  }
+
+  function selectReviewNode(id) {
+    const node=network?.nodes.get(id);
+    reviewNode=node ? id : null;
+    byId('reviewNodePanel').hidden=!node;
+    byId('reviewGraph').querySelectorAll('[data-review-node]').forEach(mark=>
+      mark.setAttribute('aria-pressed',String(mark.dataset.reviewNode===reviewNode)));
+    if(node) {
+      byId('reviewNodeId').textContent=id;
+      byId('reviewNodeName').textContent=node.name;
+      byId('reviewNodeSummary').textContent=node.summary;
+      byId('reviewNodeChecks').hidden=!node.required_evidence.length;
+      byId('reviewNodeCheckRows').replaceChildren(...node.required_evidence.map(line=>create('li',line)));
+    }
+    updateGraphLauncher();
+  }
+
+  function renderFollowup(review) {
+    const entries = [
+      ...review.past_memories.map(memory => ({title:memory.title,text:memory.raw_text,source:memory.source,kind:'memory'})),
+      ...review.counterexamples.map(example => ({title:example.title,text:example.excerpt,source:example.source,kind:'contrast'}))
+    ];
+    byId('comparison').hidden = !entries.length;
+    byId('comparisonRows').replaceChildren(...entries.map(entry => {
+      const card = create('article','','finding '+entry.kind);
+      const label = entry.kind === 'memory' ? 'Past case' : 'Contrast';
+      card.append(create('h3',entry.title),create('p',entry.text),create('small',label+' · '+entry.source));
+      return card;
+    }));
+    byId('questionRows').replaceChildren(...review.questions.map(question => create('li',question)));
+  }
+
+  function renderReview(review, sample) {
+    byId('assessment').dataset.assessment = review.assessment;
+    byId('assessmentBadge').textContent = stateLabels[review.assessment] || review.assessment;
+    byId('assessmentTitle').textContent = review.match.title;
+    byId('assessmentCheck').textContent = review.match.check;
+    byId('caseSource').textContent = sourceLabels[sample];
+    renderFacts(review);
+    renderFollowup(review);
+    selectReviewNode(null);
+    centeredNode=null;
+    graphData = pathsFor(review);
+    activeNode = graphData.main.to;
+    reviewPaths = makeReviewPaths(graphData);
+    activePath = 'all';
+    byId('graphSummary').textContent = graphData.warnings.length ? 'Select an edge to inspect the evidence it calls for.' : 'No evolution warnings for this assessment.';
+    root.querySelector('.key span:last-child').hidden = !graphData.warnings.length;
+    byId('prepaymentResults').hidden = false;
+    selectEdge(graphData.warnings.find(edge => edge.next.length) || graphData.warnings[0] || graphData.distinctions[0] || graphData.main);
+    renderGraph(true);
+    buttons.forEach(button => button.setAttribute('aria-pressed',String(button.dataset.case===sample)));
+    byId('prepaymentStatus').textContent = '';
+  }
+
+  async function runReview(sample) {
+    const client=api, version=++reviewVersion;
+    const status=byId('prepaymentStatus'), failure=byId('reviewError');
+    failure.hidden=true;
+    status.textContent='Reviewing contract…';
+    buttons.forEach(button=>button.disabled=true);
+    const current=()=>client===api && version===reviewVersion;
+    try {
+      const text=sample==='custom' ? contractText.value : await client.sample(sample);
+      if(!current()) return;
+      contractText.value=text;
+      const review=await client.review(text);
+      if(current()) renderReview(review,sample);
+    } catch(error) {
+      if(current()) {
+        failure.textContent=error.message;
+        failure.hidden=false;
+      }
+    } finally {
+      if(current()) {
+        status.textContent='';
+        buttons.forEach(button=>button.disabled=false);
+      }
+    }
+  }
+
+  const openEditor = byId('openContract');
+  const editor = byId('contractEditor');
+  openEditor.addEventListener('click', () => {
+    editor.hidden = !editor.hidden;
+    openEditor.setAttribute('aria-expanded',String(!editor.hidden));
+    if (!editor.hidden) contractText.focus();
+  });
+  editor.addEventListener('submit',event => { event.preventDefault(); runReview('custom'); });
+  buttons.forEach(button => button.addEventListener('click', () => runReview(button.dataset.case)));
+  byId('clearReviewNode').addEventListener('click',()=>selectReviewNode(null));
+  byId('openGraph').addEventListener('click',()=>{
+    centeredNode=reviewNode;
+    openExplorer(reviewNode,byId('openGraph'));
+    setGraphView(!reviewNode);
+    if(reviewNode) centerOnSphere(reviewNode);
+  });
+  byId('returnGraph').addEventListener('click', () => openExplorer(activeNode,byId('returnGraph')));
+  byId('backReview').addEventListener('click', () => {
+    byId('graphExplorer').hidden = true;
+    byId('reviewView').hidden = false;
+    renderGraph(false);
+    if (lastLauncher?.isConnected) lastLauncher.focus();
+    else byId('openGraph').focus();
+  });
+  byId('casePath').addEventListener('change', event => {
+    activePath = event.currentTarget.value;
+    if (activePath !== 'all') selectEdge(activeReviewPath().edges.at(-1),false);
+    refreshOverview();
+  });
+  const value = id => byId(id).value;
+  const parse = id => value(id).trim() ? JSON.parse(value(id)) : null;
+  async function showPost(path, output, payload) {
+    const client=api;
+    try {
+      const result=await client.post(path,payload());
+      if (client!==api) return;
+      byId(output).textContent=JSON.stringify(result,null,2);
+      if(path==='/search') byId('reviewOut').textContent=result.payment_liability_review?.status || result.route?.reason || result.error || '';
+      if(path==='/add') {
+        const [context,memories]=await Promise.all([client.context(),client.memories()]);
+        if(client===api) {renderStatus(...context);groupCards(memories);displayCards(activeNode);}
+      }
+    } catch(error) {
+      if(client===api) byId(output).textContent=error.message;
+    }
+  }
+  byId('addForm').addEventListener('submit',event => {
+    event.preventDefault();
+    showPost('/add','addOut',() => ({
+      title:value('title'),raw_text:value('raw'),source:value('src'),fact:value('fact'),
+      trigger_condition:value('trig'),outcome_or_verdict:value('out'),changed_clause:value('clause'),
+      mechanism_id:value('mid').trim() || undefined
+    }));
+  });
+  byId('searchForm').addEventListener('submit',event => {
+    event.preventDefault();
+    showPost('/search','searchOut',() => ({
+      query:value('q'),target_tier:value('tier'),axiom_inputs:parse('b75'),axiom_id:value('rule').trim() || undefined,
+      condition_evidence:parse('conditions'),input_source:'ui://proposal-review'
+    }));
+  });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => renderGraph(false)).observe(byId('graphFrame'));
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+    if (!byId('graphExplorer').hidden) renderOverviewMap(byId('mechanismMap'),false);
+  }).observe(byId('mechanismMap'));
+  const sphereCanvas = byId('sphereCanvas');
+  const sphereContext = sphereCanvas.getContext('2d');
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const spherePoints = new Map();
+  const sphereDomains = [];
+  const sphereColors = new Map();
+  const sphereCurves = [];
+  const domainColors = ['#6fb4ef','#efae64','#5ecfbb','#b6a2f7','#eb8fb7','#acd77c','#ef8d89','#a4b5cb'];
+  let spherical = false, sphereFrame = 0, sphereYaw = -.18, spherePitch = .16;
+  let sphereHit = [], sphereDrag;
+
+  function setGraphView(showSphere) {
+    spherical = showSphere;
+    byId('toggleSphere').textContent = showSphere ? 'Show 2D graph' : 'Show sphere';
+    byId('toggleSphere').setAttribute('aria-pressed',String(showSphere));
+    byId('sphereViewport').hidden = !showSphere;
+    byId('mechanismMap').toggleAttribute('hidden',showSphere);
+    refreshOverview();
+  }
+
+  function renderSphereSoon() {
+    if (!spherical || sphereFrame) return;
+    sphereFrame = requestAnimationFrame(() => { sphereFrame=0; renderSphere(); });
+  }
+
+  function spiralPoint(index, count) {
+    const y = 1-2*(index+.5)/count;
+    const r = Math.sqrt(1-y*y), angle = index*2.3999632297;
+    return [r*Math.cos(angle),y,r*Math.sin(angle)];
+  }
+
+  function sphereUnit(point) {
+    const length = Math.hypot(...point);
+    return point.map(axis=>axis/length);
+  }
+
+  function layoutSphereDomains(groups) {
+    const spread = Math.min(.48,1.45/Math.sqrt(groups.length));
+    for (const [index,[id,group]] of groups.entries()) {
+      const center = spiralPoint(index,groups.length);
+      const [x,y,z] = center;
+      const east = sphereUnit([-z,0,x]);
+      const north = [-y*east[2],x*east[2]-z*east[0],y*east[0]];
+      const color = id ? domainColors[index % domainColors.length] : '#a4b5cb';
+      sphereDomains.push({id,name:group.name,center,color,count:group.nodes.length});
+      for (const [i,node] of group.nodes.entries()) {
+        const angle = i*2.3999632297, r = spread*Math.sqrt(i/group.nodes.length);
+        spherePoints.set(node, sphereUnit(center.map((axis,j)=>
+          axis+r*(east[j]*Math.cos(angle)+north[j]*Math.sin(angle)))));
+        sphereColors.set(node,color);
+      }
+    }
+  }
+
+  function sphereArc(from,to) {
+    const dot = Math.max(-1,Math.min(1,from.reduce((sum,axis,i)=>sum+axis*to[i],0)));
+    const angle = Math.acos(dot);
+    const tangent = to.map((axis,i)=>axis-dot*from[i]);
+    const [x,,z] = from;
+    const direction = Math.hypot(...tangent)>1e-8 ? sphereUnit(tangent)
+      : Math.hypot(x,z)>1e-8 ? sphereUnit([-z,0,x]) : [1,0,0];
+    return Array.from({length:17},(_,i)=>{
+      const offset=angle*i/16;
+      return from.map((axis,j)=>axis*Math.cos(offset)+direction[j]*Math.sin(offset));
+    });
+  }
+
+  function resetSphere() {
+    sphereYaw = -.18;
+    spherePitch = .16;
+    spherePoints.clear();
+    sphereColors.clear();
+    sphereDomains.length = 0;
+    sphereCurves.length = 0;
+    sphereHit = [];
+    const groups = new Map();
+    for (const node of network.nodes.values()) {
+      const id = node.domain_id || '';
+      if (!groups.has(id)) groups.set(id,{name:node.domain_name || id || 'Unassigned',nodes:[]});
+      groups.get(id).nodes.push(node.id);
+    }
+    if (groups.size>1) {
+      layoutSphereDomains([...groups].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true})));
+    } else {
+      [...network.nodes.keys()].forEach((id,index)=>spherePoints.set(id,spiralPoint(index,network.nodes.size)));
+    }
+    for (const edge of network.edges) {
+      const from = spherePoints.get(edge.from), to = spherePoints.get(edge.to);
+      if (from && to && edge.from!==edge.to) sphereCurves.push([edge,sphereArc(from,to)]);
+    }
+    byId('sphereDomains').hidden = !sphereDomains.length;
+    byId('sphereDomains').replaceChildren(...sphereDomains.map(domain=>{
+      const button=create('button',(domain.id || domain.name)+' · '+domain.count);
+      button.type='button';
+      button.title=domain.name;
+      button.setAttribute('aria-label',domain.name+' · '+domain.count+' mechanisms');
+      button.style.setProperty('--domain-color',domain.color);
+      button.prepend(create('i'));
+      button.addEventListener('click',()=>aimSphere(domain.center));
+      return button;
+    }));
+    centerOnSphere(activeNode);
+  }
+
+  function centerOnSphere(id) {
+    const point = spherePoints.get(id);
+    if (point) aimSphere(point);
+  }
+
+  function aimSphere([x,y,z]) {
+    sphereYaw = Math.atan2(-x,z);
+    spherePitch = Math.atan2(y,Math.hypot(x,z));
+    renderSphereSoon();
+  }
+
+  function renderSphere() {
+    if (!spherical || !network) return;
+    const width = sphereCanvas.clientWidth, height = sphereCanvas.clientHeight;
+    if (!width || !height) return;
+    const scale = Math.min(1.75,window.devicePixelRatio || 1);
+    const pixels = [Math.round(width*scale),Math.round(height*scale)];
+    if (sphereCanvas.width!==pixels[0] || sphereCanvas.height!==pixels[1]) {
+      sphereCanvas.width=pixels[0];
+      sphereCanvas.height=pixels[1];
+    }
+    const ctx=sphereContext, radius=Math.min(width,height)*.42;
+    const yawCos=Math.cos(sphereYaw), yawSin=Math.sin(sphereYaw);
+    const pitchCos=Math.cos(spherePitch), pitchSin=Math.sin(spherePitch);
+    function project([x,y,z]) {
+      const depth=z*yawCos-x*yawSin;
+      return {
+        x:width/2+radius*(x*yawCos+z*yawSin),
+        y:height/2-radius*(y*pitchCos-depth*pitchSin),
+        z:y*pitchSin+depth*pitchCos
+      };
+    }
+    const theme = dark.matches
+      ? {fill:'#17293d',grid:'#415b76',stroke:'#607f9e',node:'#96cbf3',ink:'#ebf6ff',active:'#ffb3a8',different:'#f4cd82'}
+      : {fill:'#edf5fb',grid:'#b5cadd',stroke:'#7291ab',node:'#2e6592',ink:'#173149',active:'#9e293e',different:'#855409'};
+    ctx.setTransform(scale,0,0,scale,0,0);
+    ctx.clearRect(0,0,width,height);
+    ctx.beginPath(); ctx.arc(width/2,height/2,radius,0,Math.PI*2);
+    ctx.fillStyle=theme.fill; ctx.fill(); ctx.strokeStyle=theme.grid; ctx.lineWidth=1; ctx.stroke();
+    ctx.beginPath();
+    for (let j=1;j<6;j++) {
+      const lat=-Math.PI/2+j*Math.PI/6, sy=Math.sin(lat), r=Math.cos(lat);
+      let previous;
+      for (let i=0;i<=32;i++) {
+        const a=i*Math.PI/16, q=project([Math.sin(a)*r,sy,Math.cos(a)*r]);
+        if (previous && q.z+previous.z>0) {ctx.moveTo(previous.x,previous.y); ctx.lineTo(q.x,q.y);}
+        previous=q;
+      }
+    }
+    ctx.stroke();
+    const points = new Map([...spherePoints].map(([id,point])=>[id,project(point)]));
+    const route = activeReviewPath().edges;
+    const highlighted = new Set(route.map(relationKey));
+    function strokeEdges(active) {
+      for (const [edge,arc] of sphereCurves) {
+        if(highlighted.has(relationKey(edge))!==active) continue;
+        const projected = arc.map(project);
+        const color=active ? (edge.label==='EVOLVES_TO'?theme.active:theme.different) : theme.stroke;
+        ctx.globalAlpha=active ? 1 : .48;
+        ctx.lineWidth=active?2:1; ctx.strokeStyle=color; ctx.beginPath();
+        for (let i=1;i<projected.length;i++) {
+          const a=projected[i-1], b=projected[i];
+          if (a.z+b.z<=0) continue;
+          ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+        }
+        ctx.stroke();
+        const a=projected.at(-2), b=projected.at(-1);
+        if (active && b.z>.02) {
+          const angle=Math.atan2(b.y-a.y,b.x-a.x), x=b.x-5*Math.cos(angle), y=b.y-5*Math.sin(angle);
+          ctx.fillStyle=color; ctx.beginPath(); ctx.moveTo(x,y);
+          ctx.lineTo(x-7*Math.cos(angle-.48),y-7*Math.sin(angle-.48));
+          ctx.lineTo(x-7*Math.cos(angle+.48),y-7*Math.sin(angle+.48));
+          ctx.closePath(); ctx.fill();
+        }
+      }
+    }
+    strokeEdges(false); strokeEdges(true);
+    const labeled = new Set([activeNode,...route.flatMap(edge=>[edge.from,edge.to])]);
+    const ordered = [...points].sort((a,b)=>a[1].z-b[1].z);
+    const occupied=[];
+    sphereHit = [];
+    for (const [id,q] of ordered) {
+      const front=q.z>.02;
+      ctx.globalAlpha=front?1:.22;
+      ctx.fillStyle=id===activeNode?theme.active:sphereColors.get(id) || theme.node;
+      ctx.beginPath(); ctx.arc(q.x,q.y,id===activeNode?5:front?3.5:2.3,0,Math.PI*2); ctx.fill();
+      if (front) sphereHit.push([id,q]);
+    }
+    ctx.globalAlpha=1;
+    ctx.textBaseline='middle'; ctx.font='600 11px system-ui';
+    for (const id of labeled) {
+      const q=points.get(id);
+      if (!q || q.z<=.02) continue;
+      const w=ctx.measureText(id).width+7;
+      const position=[[q.x+7,q.y-8],[q.x-w-7,q.y-8],[q.x-w/2,q.y-24]].find(([x,y])=>
+        x>=1 && y>=0 && x+w<=width-1 && y+16<=height && occupied.every(([a,b,c])=>
+          x+w<a-2 || x>a+c+2 || y+17<b || y>b+17));
+      if (!position) continue;
+      const [x,y]=position; occupied.push([x,y,w]);
+      ctx.fillStyle=theme.fill; ctx.fillRect(x,y,w,16);
+      ctx.fillStyle=theme.ink; ctx.fillText(id,x+3,y+8);
+    }
+    for (const domain of sphereDomains) {
+      const q=project(domain.center), label=domain.id || domain.name;
+      if (q.z<.35) continue;
+      const w=ctx.measureText(label).width+10, x=q.x-w/2, y=q.y-32;
+      if (y<0 || x<1 || x+w>width-1 || occupied.some(([a,b,c])=>x+w>=a && x<=a+c && y+16>=b && y<=b+16)) continue;
+      ctx.fillStyle=theme.fill; ctx.fillRect(x,y,w,16);
+      ctx.fillStyle=theme.ink; ctx.fillText(label,x+5,y+8);
+      ctx.fillStyle=domain.color; ctx.fillRect(x,y+15,w,1);
+      occupied.push([x,y,w]);
+    }
+  }
+
+  function moveSphere(dx,dy) {
+    sphereYaw+=dx;
+    spherePitch=Math.max(-1.5,Math.min(1.5,spherePitch+dy));
+    renderSphereSoon();
+  }
+
+  sphereCanvas.addEventListener('pointerdown',event=>{
+    if(sphereDrag || !event.isPrimary || event.button!==0) return;
+    sphereDrag={id:event.pointerId,x:event.clientX,y:event.clientY,moved:false};
+    sphereCanvas.setPointerCapture(event.pointerId);
+  });
+  sphereCanvas.addEventListener('pointermove',event=>{
+    if(sphereDrag?.id!==event.pointerId) return;
+    const dx=event.clientX-sphereDrag.x, dy=event.clientY-sphereDrag.y;
+    if(!sphereDrag.moved && Math.abs(dx)+Math.abs(dy)<=3) return;
+    moveSphere(dx*.012,dy*.012);
+    sphereDrag={id:event.pointerId,x:event.clientX,y:event.clientY,moved:true};
+  });
+  sphereCanvas.addEventListener('pointerup',event=>{
+    if(sphereDrag?.id!==event.pointerId) return;
+    if (!sphereDrag.moved) {
+      const box=sphereCanvas.getBoundingClientRect(), x=event.clientX-box.left, y=event.clientY-box.top;
+      const hit=sphereHit.slice().reverse().find(([,point])=>Math.hypot(point.x-x,point.y-y)<10);
+      if(hit) inspectNode(hit[0]);
+    }
+    sphereDrag=null;
+  });
+  sphereCanvas.addEventListener('lostpointercapture',()=>{sphereDrag=null;});
+  sphereCanvas.addEventListener('pointercancel',()=>{sphereDrag=null;});
+  root.querySelectorAll('[data-sphere-turn]').forEach(button=>button.addEventListener('click',()=>{
+    const [x,y]=button.dataset.sphereTurn.split(',').map(Number);
+    moveSphere(x*.44,y*.32);
+  }));
+  byId('toggleSphere').addEventListener('click',()=>setGraphView(!spherical));
+  dark.addEventListener('change',renderSphereSoon);
+  if(typeof ResizeObserver==='function') new ResizeObserver(renderSphereSoon).observe(sphereCanvas);
+
+  const packChoice = byId('packChoice'), filePicker = byId('browseGraphFile');
+  let packVersion = 0, reviewVersion = 0, currentPack, currentKey, cards = new Map();
+
+  function groupCards(rows) {
+    cards = new Map();
+    for (const item of rows) {
+      if (!cards.has(item.mechanism_id)) cards.set(item.mechanism_id,[]);
+      cards.get(item.mechanism_id).push(item);
+    }
+  }
+
+  function displayCards(id) {
+    const cases = cards.get(id) || [];
+    byId('inspectorCards').hidden = !cases.length;
+    byId('inspectorCardRows').replaceChildren(...cases.map(item => {
+      const group = create('details','','memory-card');
+      group.open = cases.length === 1;
+      group.append(create('summary',item.title || item.id));
+      if (item.raw_text) group.append(create('p',item.raw_text));
+      if (item.source) group.append(create('small',item.source));
+      return group;
+    }));
+  }
+
+  function availableMapNodes() {
+    if (!centeredNode && network.nodes.size <= 26) return [...network.nodes.keys()];
+    const selectedRoute = activeReviewPath().edges;
+    const anchor=centeredNode || activeNode;
+    const focus = new Set([anchor,activeNode,...selectedRoute.flatMap(edge=>[edge.from,edge.to])]);
+    for (const edge of network.edges) {
+      if (focus.size >= 24) break;
+      if (edge.from === anchor) focus.add(edge.to);
+      if (edge.to === anchor) focus.add(edge.from);
+    }
+    return [...focus].filter(id=>network.nodes.has(id));
+  }
+
+  function showPackPaths(id) {
+    const outgoing = network.edges.filter(edge => edge.from===id);
+    const makeEdge = (edge,key) => ({
+      ...edge,key,type:edge.label==='EVOLVES_TO'?'evolve':'confuse',
+      detail:edge.label==='EVOLVES_TO'?edge.trigger:edge.distinction
+    });
+    graphData = {
+      main:{to:id},
+      distinctions:outgoing.filter(edge=>edge.label==='CONFUSABLE_WITH').map((edge,i)=>makeEdge(edge,'distinction-'+i)),
+      warnings:outgoing.filter(edge=>edge.label==='EVOLVES_TO').map((edge,i)=>({
+        ...makeEdge(edge,'warning-'+i),
+        next:network.edges.filter(next=>next.label==='EVOLVES_TO' && next.from===edge.to && next.to!==id)
+          .map((next,j)=>makeEdge(next,'warning-'+i+'-'+j))
+      }))
+    };
+    reviewPaths=makeReviewPaths(graphData);
+    activePath='all';
+    populatePaths();
+    refreshOverview();
+  }
+
+  function populatePaths() {
+    byId('casePath').replaceChildren(...reviewPaths.map(path => {
+      const option=create('option',path.label);
+      option.value=path.key;
+      return option;
+    }));
+    byId('casePath').closest('label').hidden=reviewPaths.length<2;
+  }
+
+  function clearPackView() {
+    lastLauncher=null;
+    centeredNode=null;
+    selectReviewNode(null);
+    byId('prepaymentResults').hidden=true;
+    byId('reviewError').hidden=true;
+    byId('contractEditor').hidden=true;
+    byId('openContract').setAttribute('aria-expanded','false');
+    byId('prepaymentStatus').textContent='';
+    byId('assessmentTitle').textContent='';
+    for(const id of ['contractEditor','addForm','searchForm']) byId(id).reset();
+    for(const id of ['addOut','searchOut','reviewOut','inspectorCardRows']) byId(id).replaceChildren();
+    buttons.forEach(button=>{
+      button.removeAttribute('aria-pressed');
+      button.disabled=false;
+    });
+  }
+
+  async function loadPack(name) {
+    const version=++packVersion;
+    const client=makeTransport(name);
+    const state=byId('packStatus');
+    state.textContent='Opening mechanism pack…';
+    packChoice.disabled=true;
+    filePicker.disabled=true;
+    const workspace=root.querySelector('main');
+    workspace.inert=true;
+    try {
+      const [[health,stats],graph,memories] = await Promise.all([client.context(),client.graph(),client.memories()]);
+      if (version!==packVersion) return;
+      api=client;
+      currentPack=health.mechanism_pack;
+      currentKey=name;
+      clearPackView();
+      renderStatus(health,stats);
+      network={nodes:new Map(graph.nodes.map(node=>[node.id,node])),edges:graph.edges};
+      byId('openGraph').disabled=!network.nodes.size;
+      groupCards(memories);
+      const first=[...network.nodes.keys()].find(id=>cards.has(id)) || network.nodes.keys().next().value;
+      const canReview=network.nodes.has('B37a');
+      byId('contractWorkflow').hidden=!canReview;
+      byId('backReview').textContent=canReview?'Contract and memory tools':'Memory and graph tools';
+      activeNode=first;
+      graphData={main:{to:first},distinctions:[],warnings:[]};
+      reviewPaths=makeReviewPaths(graphData);
+      activePath='all';
+      byId('mechanismPicker').replaceChildren(...graph.nodes.map(node=>{
+        const option=create('option',node.id+' · '+node.name); option.value=node.id; return option;
+      }));
+      setGraphView(false);
+      if (canReview && currentPack.id==='project-decisions' && currentKey===currentPack.id) await runReview('split');
+      if (version!==packVersion) return;
+      openExplorer(null);
+      resetSphere();
+      state.textContent='';
+    } catch(error) {
+      if(version!==packVersion) return;
+      state.textContent=error.message;
+      if(currentKey) packChoice.value=currentKey;
+    } finally {
+      if(version===packVersion) {
+        packChoice.disabled=false;
+        filePicker.disabled=false;
+        workspace.inert=false;
+      }
+    }
+  }
+
+  packChoice.addEventListener('change',()=>loadPack(packChoice.value));
+  function addPackOption(pack) {
+    const key=pack.key || pack.id;
+    if (![...packChoice.options].some(option=>option.value===key)) {
+      const label=pack.id+' @ '+pack.version;
+      const option=create('option',pack.filename ? pack.filename+' · '+label : label);
+      option.value=key;
+      packChoice.append(option);
+    }
+    byId('packControl').hidden=packChoice.options.length<2;
+    return key;
+  }
+  filePicker.addEventListener('click',async ()=>{
+    const status=byId('packStatus');
+    filePicker.disabled=true;
+    packChoice.disabled=true;
+    status.textContent='Choose a graph in the system file dialog…';
+    try {
+      const {pack}=await makeTransport().openFile();
+      if (!pack) {status.textContent=''; return;}
+      const key=addPackOption(pack);
+      packChoice.value=key;
+      if (key!==currentKey) await loadPack(key);
+      else status.textContent='';
+    } catch(error) {
+      status.textContent=error.message;
+    } finally {
+      filePicker.disabled=false;
+      packChoice.disabled=false;
+    }
+  });
+  byId('mechanismPicker').addEventListener('change',event=>{
+    inspectNode(event.currentTarget.value);
+    if(spherical) centerOnSphere(activeNode);
+    else if(network.nodes.size>26) refreshOverview();
+  });
+  byId('showNodePaths').addEventListener('click',()=>{if(activeNode) showPackPaths(activeNode);});
+  makeTransport().packs().then(info=>{
+    info.packs.forEach(addPackOption);
+    filePicker.hidden=!info.file_picker;
+    packChoice.value=info.default;
+    return loadPack(info.default);
+  }).catch(error=>{byId('packStatus').textContent=error.message;});
+
+})();
 </script>
+
 </body>
-</html>
-"""
+</html>"""
 
 
-def make_handler(service: StructMemService):
+def graph_overview(service: StructMemService) -> dict:
+    store = service.store
+    nodes = store.list_mechanisms()
+    domains = {
+        row["id"]: {key: row[key] for key in ("domain_id", "domain_name") if row[key]}
+        for row in store._rows(
+            "MATCH (m:Mechanism) RETURN m.id AS id, m.domain_id AS domain_id, m.domain_name AS domain_name"
+        )
+        if row["domain_id"]
+    }
+    for node in nodes:
+        node.update(domains.get(node["id"], {}))
+    edges = store._rows(
+        """
+        MATCH (a:Mechanism)-[r]->(b:Mechanism)
+        WHERE type(r) IN ['CONFUSABLE_WITH', 'EVOLVES_TO']
+        RETURN a.id AS source, b.id AS target, type(r) AS label,
+               r.trigger AS trigger, r.evidence_note AS evidence,
+               r.separator_question AS distinction
+        ORDER BY a.id, type(r), b.id
+        """
+    )
+    return {"nodes": nodes, "edges": [{"from": edge.pop("source"), "to": edge.pop("target"), **edge} for edge in edges]}
+
+
+def contract_example(path: str) -> bytes | None:
+    samples = Path(ROOT) / "data"
+    if path == "/review_prepayment/example":
+        return (samples / "demo_prepayment_en_split.txt").read_bytes()
+    if path == "/review_prepayment/example?case=safe":
+        return (samples / "real_cases" / "en-sec-miltenyi-bellicum.txt").read_bytes()
+    if path == "/review_prepayment/example?case=guarantee":
+        # Verbatim public clauses, limited to the text needed for this review.
+        source = (samples / "real_cases" / "fujian-350001-fjxfzb-gk-2026017.txt").read_text(encoding="utf-8")
+        clauses = (
+            "乙方（全称）：福建天健生物科技有限公司",
+            "4.5 甲方应当根据合同约定及时向乙方支付合同价款，不得以内部人员变更、履行内部付款流程等为由，拒绝或迟延支付",
+            "4.2 甲方有权要求乙方按时提交各阶段有关安排计划，并有权定期核对乙方提供货物数量、规格、质量等内容",
+            "金额80%的预付款保证金",
+        )
+        if not all(clause in source for clause in clauses):
+            raise ValueError("The public guarantee sample no longer matches the original clauses.")
+        return "\n\n".join(clauses).encode("utf-8")
+    return None
+
+
+def choose_graph_file() -> Path | None:
+    import tkinter
+    from tkinter import filedialog
+
+    window = tkinter.Tk()
+    try:
+        window.withdraw()
+        window.attributes("-topmost", True)
+        picked = filedialog.askopenfilename(
+            parent=window,
+            title="Open a Neo4j Relate graph",
+            filetypes=[("Relate graph", "*.rl")],
+        )
+        return Path(picked).resolve() if picked else None
+    finally:
+        window.destroy()
+
+
+def verify_graph_file(path: Path) -> None:
+    import relate
+
+    if path.suffix.lower() != ".rl" or not path.is_file():
+        raise ValueError("Choose an existing .rl file.")
+    # The regular service can seed an empty file. Check the selection read-only
+    # before handing it to that service so browsing never converts another file.
+    with closing(relate.connect(str(path), read_only=True)) as database:
+        rows = database.execute("MATCH (m:Mechanism) RETURN count(m) AS n").fetchall()
+        if not rows or not rows[0]["n"]:
+            raise ValueError("The file does not contain a StructMem mechanism graph.")
+
+
+def make_handler(
+    service: StructMemService,
+    extra_services: tuple[StructMemService, ...] = (),
+    *,
+    open_existing: Callable[[Path], StructMemService] | None = None,
+):
+    default_service = service
+    services = {service.store.pack["id"]: service for service in (default_service, *extra_services)}
+    if len(services) != 1 + len(extra_services):
+        raise ValueError("Registered stores must have distinct pack IDs.")
+    filenames: dict[str, str] = {}
+
+    def pack_entry(key: str) -> dict:
+        return {**services[key].store.pack, "key": key, **({"filename": filenames[key]} if key in filenames else {})}
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", PACK_HEADER)
             self.end_headers()
             self.wfile.write(body)
+
+        def _json(self, code: int, response):
+            return self._send(code, json.dumps(response, ensure_ascii=False).encode("utf-8"))
+
+        def _service(self) -> StructMemService | None:
+            pack = self.headers.get(PACK_HEADER)
+            if pack is None:
+                return default_service
+            service = services.get(pack)
+            if service is None:
+                self._json(404, {"error": "Unknown mechanism pack."})
+            return service
+
+        def _open_file(self):
+            if open_existing is None:
+                return self._json(404, {"error": "The system file picker is unavailable."})
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            if (not ip_address(self.client_address[0]).is_loopback
+                    or not re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?", host, re.I)
+                    or (origin is not None and origin != f"http://{host}")
+                    or self.headers.get(PICKER_HEADER) != "1"):
+                return self._json(403, {"error": "Open a file from the local StructMem page."})
+            try:
+                path = choose_graph_file()
+            except Exception:
+                return self._json(503, {"error": "The host could not open a system file picker."})
+            if path is None:
+                return self._json(200, {"pack": None})
+            try:
+                for key, registered in services.items():
+                    current = registered.store.db_path
+                    if current != ":memory:" and Path(current).resolve() == path:
+                        return self._json(200, {"pack": pack_entry(key)})
+                verify_graph_file(path)
+                opened = open_existing(path)
+            except Exception:
+                return self._json(422, {"error": "Could not open this file as a StructMem .rl graph."})
+            key = f"opened-{len(filenames) + 1}"
+            while key in services:
+                key += "-file"
+            services[key] = opened
+            filenames[key] = path.name
+            return self._json(200, {"pack": pack_entry(key)})
 
         def do_GET(self):
             if self.path == "/":
                 return self._send(200, HTML_UI.encode("utf-8"), "text/html; charset=utf-8")
-            if self.path == "/review_prepayment/example":
-                example = Path(ROOT) / "data" / "demo_prepayment_en_split.txt"
-                return self._send(200, example.read_bytes(), "text/plain; charset=utf-8")
+            if self.path == "/graph/packs":
+                return self._json(200, {
+                    "default": default_service.store.pack["id"],
+                    "packs": [pack_entry(key) for key in services],
+                    "file_picker": open_existing is not None,
+                })
+            service = self._service()
+            if service is None:
+                return
+            if self.path.startswith("/review_prepayment/example"):
+                try:
+                    example = contract_example(self.path)
+                except (OSError, ValueError):
+                    return self._json(404, {"error": "The contract example is unavailable."})
+                if example is not None:
+                    return self._send(200, example, "text/plain; charset=utf-8")
             if self.path == "/health":
                 return self._send(
                     200,
@@ -261,11 +1574,18 @@ def make_handler(service: StructMemService):
                 )
             if self.path == "/graph/stats":
                 return self._send(200, json.dumps(service.store.stats(), ensure_ascii=False).encode("utf-8"))
+            if self.path == "/graph/overview":
+                return self._json(200, graph_overview(service))
             if self.path == "/memories":
                 return self._send(200, json.dumps(service.store.list_memories(), ensure_ascii=False).encode("utf-8"))
             return self._send(404, json.dumps({"error": "not_found"}).encode("utf-8"))
 
         def do_POST(self):
+            if self.path == "/graph/open-file":
+                return self._open_file()
+            service = self._service()
+            if service is None:
+                return
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length).decode("utf-8") if length else "{}"
             try:
@@ -325,6 +1645,7 @@ def main() -> None:
     ap.add_argument("--db", default=os.environ.get("RELATE_DB_PATH"))
     ap.add_argument("--user", default="local-user")
     ap.add_argument("--pack", help="Seed package name or JSON path. Brand-new default store uses project-decisions.")
+    ap.add_argument("--demo-packs", action="store_true", help="Serve both bundled demo packs with an in-page selector.")
     ap.add_argument("--demo-seed", action="store_true", help="Preload clearly labeled synthetic demo memories")
     ap.add_argument("--lean", action="store_true", help="Run Lean for numeric audit requests with no cached witness")
     args = ap.parse_args()
@@ -333,17 +1654,34 @@ def main() -> None:
     db_name = "user_memory" if args.pack == "public-demo" else Path(args.pack or "project_decisions").stem
     db_path = args.db or os.path.join(ROOT, db_name + ".rl")
     pack = args.pack or ("project-decisions" if not os.path.exists(db_path) else None)
-    svc = StructMemService(
-        db_path=db_path, user_id=args.user, include_synthetic_demo=args.demo_seed, llm=llm, run_lean=args.lean,
-        mechanism_pack=pack,
-    )
-    # Relate DB-API connections are thread-affine (threadsafety=1), so HTTPServer handles requests on owner thread.
-    srv = HTTPServer((args.host, args.port), make_handler(svc))
-    print(f"StructMem on Relate listening at http://{args.host}:{args.port} (db={db_path}, pack={svc.store.pack['id']}, llm={llm.enabled})")
-    try:
+
+    with ExitStack() as stack:
+        def open_store(path: str, seed: str | None) -> StructMemService:
+            service = StructMemService(
+                db_path=path, user_id=args.user, include_synthetic_demo=args.demo_seed or args.demo_packs,
+                llm=llm, run_lean=args.lean, mechanism_pack=seed,
+            )
+            stack.callback(service.close)
+            return service
+
+        svc = open_store(db_path, pack)
+        extra = []
+        if args.demo_packs:
+            if svc.store.pack["id"] not in DEMO_PACKS:
+                ap.error("--demo-packs requires project-decisions or analogy-smokescreen as the primary pack.")
+            for name in DEMO_PACKS:
+                if name != svc.store.pack["id"]:
+                    other = db_path if db_path == ":memory:" else str(Path(db_path).with_name(f"demo-{name}.rl"))
+                    extra.append(open_store(other, name))
+
+        # Relate connections are thread-affine. Open and serve each store on this thread.
+        srv = stack.enter_context(HTTPServer(
+            (args.host, args.port),
+            make_handler(svc, tuple(extra), open_existing=lambda path: open_store(str(path), None)),
+        ))
+        print(f"StructMem on Relate listening at http://{args.host}:{srv.server_port} "
+              f"(pack={svc.store.pack['id']}, demo-packs={args.demo_packs}, llm={llm.enabled})", flush=True)
         srv.serve_forever()
-    finally:
-        svc.close()
 
 
 if __name__ == "__main__":
