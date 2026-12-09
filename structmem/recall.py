@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any
 
-from .evolution import check_edges, confirmed_paths
+from .evolution import PENDING, REVIEWER_CONFLICT, check_edges, confirmed_paths
 from .liability import assess_payment_liability
 from .llm_client import OpenAICompatClient, extract_json_object
 from .store import RelateMemoryStore
@@ -258,8 +258,9 @@ def build_assembled_context(result: dict[str, Any], target_tier: str) -> str:
     mech = result.get("mechanism")
     mems = result.get("recalled_memories") or []
     cps = result.get("confusable_comparisons") or []
-    hops = result.get("conditional_next_steps") or []
+    hops = [hop for hop in (result.get("conditional_next_steps") or []) if hop.get("trigger_status") == PENDING]
     paths = result.get("confirmed_evolution_paths") or []
+    conflicts = result.get("evidence_conflicts") or []
     qs = result.get("missing_evidence_questions") or []
     ver = result.get("numerical_verification")
     review = result.get("payment_liability_review")
@@ -297,15 +298,32 @@ def build_assembled_context(result: dict[str, Any], target_tier: str) -> str:
         lines.append("\nDirected Conditional Next Steps (EVOLVES_TO):")
         for h in hops:
             lines.append(f"- {h['check_question']}")
+    if conflicts:
+        lines.append("\nConflicting Evidence — path pending reviewer resolution:")
+        for conflict in conflicts:
+            lines.append("- " + " -> ".join(conflict["mechanism_ids"]))
+            for observation in conflict["observations"]:
+                label = "Supports trigger" if observation["status"] == "confirmed" else "Refutes trigger"
+                criterion = conflict["criteria"].get(observation.get("criterion_id"))
+                if criterion:
+                    label += f" ({criterion})"
+                lines.append(f"  {label}: {observation['quote']}")
+            lines.append(f"  {conflict['question']}")
     if paths:
         lines.append("\nDirected Paths Confirmed by the Reviewer:")
         for path in paths:
             lines.append("- " + " -> ".join(path["mechanism_ids"]))
-            lines.append("  Evidence: " + " | ".join(step["source_quote"] for step in path["steps"]))
+            for step in path["steps"]:
+                if step.get("criterion_checks"):
+                    for criterion in step["criterion_checks"]:
+                        for observation in criterion["observations"]:
+                            lines.append(f"  {criterion['label']}: {observation['quote']}")
+                else:
+                    lines.append(f"  Evidence: {step['source_quote']}")
             for memory in path["recalled_memories"]:
                 lines.append(f"  Prior case [{memory['source']}]: {memory['raw_text']}")
             for followup in path["next_checks"]:
-                if followup["trigger_status"] == "unverified_check_needed":
+                if followup["trigger_status"] == PENDING:
                     lines.append(f"  {followup['check_question']}")
     if ver:
         lines.append(
@@ -397,6 +415,7 @@ def search_memory(
             "confusable_comparisons": [],
             "conditional_next_steps": [],
             "confirmed_evolution_paths": [],
+            "evidence_conflicts": [],
             "missing_evidence_questions": questions,
             "numerical_verification": (
                 verify_rule(store, axiom_id, axiom_inputs, input_source, run_lean) if axiom_id else None
@@ -407,11 +426,27 @@ def search_memory(
         out["assembled_context"] = build_assembled_context(out, target_tier)
         return out
 
-    ctx = store.query_mechanism_context(mid, max_next_hops=max_next_hops)
+    fanout = max(0, min(max_next_hops, 20))
+    ctx = store.query_mechanism_context(mid, max_next_hops=None if fanout else 0)
     mech = ctx["mechanism"]
     evidence = condition_evidence if isinstance(condition_evidence, dict) else {}
-    checked_hops = check_edges(ctx["evolves_to"], focus, evidence)
-    paths = confirmed_paths(store, mid, checked_hops, focus, evidence, max_next_hops)
+    checked_hops = check_edges(ctx["evolves_to"], focus, evidence)[:fanout]
+    paths = confirmed_paths(store, mid, checked_hops, focus, evidence, fanout)
+    reachable_checks = [([mid], checked_hops)]
+    reachable_checks.extend((path["mechanism_ids"], path["next_checks"]) for path in paths)
+    conflicts = [
+        {
+            "condition_id": edge["condition_id"],
+            "mechanism_ids": [*prefix, edge["to_id"]],
+            "trigger": edge["trigger"],
+            "observations": edge["evidence_observations"],
+            "criteria": {row["id"]: row["label"] for row in edge.get("criterion_checks", [])},
+            "question": edge["check_question"],
+        }
+        for prefix, steps in reachable_checks
+        for edge in steps
+        if edge["trigger_status"] == REVIEWER_CONFLICT
+    ]
 
     questions: list[str] = []
     if mid == payment_id and review["question"]:
@@ -460,6 +495,7 @@ def search_memory(
         "confusable_comparisons": ctx["confusable"],
         "conditional_next_steps": checked_hops,
         "confirmed_evolution_paths": paths,
+        "evidence_conflicts": conflicts,
         "missing_evidence_questions": questions,
         "numerical_verification": verification,
         "target_tier": target_tier,

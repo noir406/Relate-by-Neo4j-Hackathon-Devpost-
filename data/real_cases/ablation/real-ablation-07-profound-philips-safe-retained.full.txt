@@ -1,0 +1,13 @@
+THIS AGREEMENT is made July 31, 2017 BETWEEN: PROFOUND MEDICAL INC., a company incorporated under the laws of the province of Ontario and having its registered address at 2400 Skymark, Unit 6, Mississauga, Ontario L4W 5K5, Canada (hereinafter referred to as "Customer") - and - PHILIPS MEDICAL SYSTEMS NEDERLAND B.V., a company incorporated under the laws of the Netherlands with its principal place of business at Veenpluis 4-6 5684 PC Best, the Netherlands (hereinafter referred to as "Philips")
+
+5.3 Philips will manufacture, handle, properly pack, mark and ship the Products in accordance with Customer's instructions provided to Philips in writing as part of the Device Master Record ("DMR") or as otherwise set forth in the Quality Agreement. The purchase price for the Product includes the costs of packaging as defined in the DMR, but any additional costs resulting from compliance with non-standard packaging specifications (i.e., different from as defined in the DMR) shall be added to the Price.
+
+6.4 Philips invoices, compliant with the requirements of this Agreement, will be payable within [Redacted - Commercially Sensitive] following the end of the month of the date of invoice. Customer shall make all payments in Euros by check, wire transfer or automated clearing house to the bank account designated by Philips.
+
+7.5 In respect of failure to meet the Specifications, if Products do not comply with the warranties set forth in clause 7.1, Customer may then, after having consulted Philips as to the most appropriate remedy, elect reasonably to have Products: i. returned to Philips for repair or replacement; ii. repaired or replaced by Philips in the field; or iii. repaired or replaced by Customer in the field, including Products in distributor inventory and Customer's installed base; or
+
+- 11 -
+
+iv. returned to Philips in exchange for a full refund of the purchase price for the non-conforming Products paid under this Agreement.
+
+7.6 Philips will bear all costs, including transportation and labor costs, in connection with the repair or replacement of, and all other costs or damages Customer may incur as a result of Products not complying with clause 7.1. If Philips agrees that Customer performs the repair, Philips will provide Customer free of charge with any replacement Product or upgrade necessary, and will reimburse Customer for all costs relating to such repair, including any related labor costs.

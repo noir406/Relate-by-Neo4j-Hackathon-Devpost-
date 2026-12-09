@@ -43,6 +43,8 @@ def deepseek_client(env_file: Path) -> OpenAICompatClient:
 def english_review(result: dict) -> dict:
     """Supply English review copy while preserving graph IDs and original evidence."""
     title, excerpt, check = EN_CASES[result["match"]["id"]]
+    if result["assessment"] == "agency" and result["facts"]["refund"]["state"] != "stated":
+        excerpt = "The excerpt identifies a collection agent. The refund obligor still needs to be verified."
     return {
         **result,
         "match": {**result["match"], "title": title, "excerpt": excerpt, "check": check},
@@ -50,24 +52,36 @@ def english_review(result: dict) -> dict:
             {**row, "title": EN_CASES[row["id"]][0], "excerpt": EN_CASES[row["id"]][1]}
             for row in result["counterexamples"]
         ],
-        "questions": [EN_QUESTIONS[k] for k, fact in result["facts"].items()
-                      if fact["state"] in ("missing", "unclear")] + [check],
+        "questions": [row["question"] for row in result.get("evidence_checks", result["evolution_paths"])
+                      if row.get("question")] + [
+                          EN_QUESTIONS[k] for k, fact in result["facts"].items()
+                          if fact["state"] in ("missing", "unclear")
+                      ] + [check],
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="用 Relate 核查采购预付款合同。支持 .txt 或 .md。")
-    parser.add_argument("contract", type=Path)
-    parser.add_argument("--db", default=":memory:", help="可选的个人 Relate 文件。")
+    parser = argparse.ArgumentParser(description="Review a contract excerpt with Relate. Accepts .txt or .md.")
+    parser.add_argument("contract", type=Path, help="Path to the contract excerpt.")
+    parser.add_argument("--db", default=":memory:", help="Optional path to a persistent Relate file.")
     parser.add_argument("--env-file", type=Path, help="Use DeepSeek Flash or DeepSeek Chat. Omit for offline review.")
+    parser.add_argument("--evidence-file", type=Path, help="JSON reviewer observations keyed by edge condition ID.")
     parser.add_argument("--lang", choices=("auto", "zh", "en"), default="auto")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     text = args.contract.read_text(encoding="utf-8-sig")
     llm = deepseek_client(args.env_file) if args.env_file else None
+    evidence = None
+    if args.evidence_file:
+        try:
+            evidence = json.loads(args.evidence_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if not isinstance(evidence, dict):
+            parser.error("Condition evidence must be a JSON object.")
     service = StructMemService(args.db, mechanism_pack="project-decisions", include_synthetic_demo=True)
     try:
-        result = review_prepayment(service.store, text, llm)
+        result = review_prepayment(service.store, text, llm, condition_evidence=evidence)
     finally:
         service.close()
     english = args.lang == "en" or (args.lang == "auto" and not re.search(r"[\u3400-\u9fff]", text))
@@ -82,8 +96,10 @@ def main() -> None:
     for key, label in zip(("payment", "delivery", "refund", "backstop"), labels):
         fact = result["facts"][key]
         print(f"{label}  {fact['value'] or ('Unverified' if english else '待核实')}")
-        if fact["quote"]:
-            print(f"      {'Quote' if english else '原文'} | {fact['quote']}")
+        if fact.get("conflicting_quotes"):
+            print("      Conflicting clauses" if english else "      冲突条款")
+        for quote in fact.get("conflicting_quotes", [fact["quote"]] if fact["quote"] else []):
+            print(f"      {'Quote' if english else '原文'} | {quote}")
     hit = result["match"]
     print(f"\n{'Assessment' if english else '核查结论'}  {hit['title']}")
     print(f"Relate  {hit['id']} -[{hit['edge']} / {hit['relation']}]-> {hit['mechanism']}")
@@ -94,11 +110,31 @@ def main() -> None:
         print(f"{'Synthetic contrast' if english else '反例（合成）'}  {other['excerpt']}")
     for path in result["confusable_paths"]:
         print(f"Relate  {' -> '.join(path['path'])}\n  {path['separator_question']}")
-    verify, evidence, follow_on = ("Verify trigger", "Evidence", "Follow-on trigger") if english else ("待核触发条件", "证据核查", "后续触发条件")
+    confirm, prune, evidence = ("Confirm if", "Prune if", "Evidence to request") if english else ("确认条件", "剪枝条件", "所需证据")
+    checks = {tuple(row["path"]): row for row in result["evidence_checks"]}
     for path in result["evolution_paths"]:
-        print(f"Relate  {' -> '.join(path['path'])}\n  {verify}: {path['trigger']}\n  {evidence}: {path['evidence_check']}")
-        for next_path in path["next_checks"]:
-            print(f"Relate  {' -> '.join(next_path['path'])}\n  {follow_on}: {next_path['trigger']}\n  {evidence}: {next_path['evidence_note']}")
+        for row in [path, *path["next_checks"]]:
+            checks.setdefault(tuple(row["path"]), row)
+    for row in result["pruned_evolution_paths"]:
+        checks[tuple(row["path"])] = row
+    for path, row in checks.items():
+        print(f"Relate  {' -> '.join(path)}")
+        if row.get("trigger_status"):
+            print(f"  {row['trigger_status']}")
+        print(f"  {evidence}: {row.get('evidence_check') or row['required_artifact']}")
+        if row.get("clue_quotes"):
+            for quote in row["clue_quotes"]:
+                print(f"    {'Clue' if english else '线索'} | {quote}")
+        for criterion in row.get("criterion_checks") or [row]:
+            if "label" in criterion:
+                print(f"  {criterion['label']} ({criterion['id']}) | {criterion['status']}")
+            if criterion.get("confirm_if") and criterion.get("prune_if"):
+                print(f"    {confirm}: {criterion['confirm_if']}\n    {prune}: {criterion['prune_if']}")
+            for observation in criterion.get("observations", []):
+                print(f"      {observation['status']} | {observation['quote']}")
+        if not row.get("criterion_checks"):
+            for quote in row.get("source_quotes", []):
+                print(f"      {'Quote' if english else '原文'} | {quote}")
     for question in result["questions"]:
         print(f"{'Check' if english else '待核对'}  {question}")
 

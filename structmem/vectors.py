@@ -51,12 +51,15 @@ def light_stem(word: str) -> str:
 
 
 def tokenize_stems(text: str) -> list[str]:
-    raw = re.findall(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2}", (text or "").lower())
+    raw = re.findall(r"[a-z0-9_]{3,}|[\u3400-\u4dbf\u4e00-\u9fff]{2,}", (text or "").lower())
     out: list[str] = []
     for tok in raw:
+        if not tok.isascii():
+            out.extend(tok[i:i + 2] for i in range(len(tok) - 1))
+            continue
         if tok in _VEC_STOPWORDS:
             continue
-        st = light_stem(tok) if tok.isascii() else tok
+        st = light_stem(tok)
         if len(st) >= 3 and st not in _VEC_STOPWORDS:
             out.append(st)
     return out

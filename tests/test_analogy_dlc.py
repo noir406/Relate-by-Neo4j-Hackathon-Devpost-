@@ -8,10 +8,17 @@ import unittest
 
 from structmem.api import StructMemService
 from structmem.packs import load_pack, validate_pack
-from structmem.vectors import GraphTfIdfEmbedder
+from structmem.vectors import GraphTfIdfEmbedder, tokenize_stems
 
 
 class TestAnalogyDLC(unittest.TestCase):
+    def test_tfidf_keeps_overlapping_chinese_bigrams(self) -> None:
+        self.assertEqual(tokenize_stems("退款权限, The refund."), ["退款", "款权", "权限", "refund"])
+        embedder = GraphTfIdfEmbedder().fit(["退款权限", "设备交付"])
+        query = embedder.embed("权限")
+        self.assertGreater(sum(x * y for x, y in zip(query, embedder.embed("退款权限"))), 0)
+        self.assertEqual(sum(x * y for x, y in zip(query, embedder.embed("设备交付"))), 0)
+
     def test_pack_schema_and_core_to_d7_reachability(self) -> None:
         doc = load_pack("analogy-smokescreen")
         validate_pack(doc)

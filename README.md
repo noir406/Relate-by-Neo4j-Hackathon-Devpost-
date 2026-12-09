@@ -53,20 +53,20 @@ flowchart TD
 
 ---
 
-## 3-Minute Quickstart (100% Zero-Key Offline Out of the Box)
+## 3-Minute Quickstart
 
 Tested on Windows x64, Python 3.11.5, `relate-db==1.5.0`.
 
 ```bash
 pip install -r requirements.txt
 
-# 1. Run full unified test suite (37 tests — persistence, isolation, real contracts, DLC, relate.Vector, Lean 4)
+# 1. Run the full test suite
 python -m unittest discover -s tests -v
 
 # 2. Flagship CLI Demo — English multi-section procurement contract (zero API keys)
 python review_contract.py data/demo_prepayment_en_split.txt
 
-# 3. Flagship Web UI — click "Run example" for instant English prepayment review + graph paths
+# 3. Flagship Web UI
 python server.py --port 8765 --demo-seed
 # Open http://127.0.0.1:8765
 
@@ -82,6 +82,51 @@ python eval_flat_baseline.py            # Flat keyword baseline vs full Relate r
 python eval_dlc_analogy.py --offline-only --vector-tfidf   # 20-case English stress eval on analogy-smokescreen DLC
 ```
 
+### English judge walkthrough
+
+After dependency installation, start a fresh offline demo with `python server.py --port 8765 --db :memory: --demo-packs`. Open http://127.0.0.1:8765 and select **Contract and memory tools** from the mechanism graph.
+
+1. Select **Run example**. The synthetic contract shows **Entity Split**, with the payee and refund obligor highlighted and quoted.
+2. Select **Partial Contract**. The English excerpt shows **Evidence Missing**. In **What to verify next**, **B37a → B38** ranks ahead of **B37a → B17b**. Open an edge to see **Confirm if** and **Prune if**. Both paths remain pending evidence.
+3. Select **Real US SEC clause (Retained)**. The English source is a signed supply agreement. **Liability Retained** replaces the previous assessment and withdraws the evolution checks.
+
+The optional Fujian guarantee example preserves its original Chinese clauses. To load these contracts into an earlier Project Decisions database, pass `--pack project-decisions --db PATH_TO_YOUR_RL` at startup.
+
+```bash
+python review_contract.py data/demo_prepayment_en_partial.txt --lang en --json
+python demo_project_pack.py
+python -m unittest discover -s tests -p test_prepayment_demo_http.py -v
+```
+
+`demo_project_pack.py` reproduces the evidence sequence. A shared ledger leaves both conditions open. Proof of an actual payout clears the first B38 condition. A separate cash forecast is required to confirm dependence on future receipts. Evidence of an available replacement then rules out B78 while retaining the confirmed B38 path.
+
+In the web editor, **Apply reviewer evidence** accepts the same JSON as the CLI's `--evidence-file` or the optional `condition_evidence` field on `POST /review_prepayment`. The example below records a judgment about an actual payout. The quote must appear in the submitted text.
+
+```json
+{
+  "current_receipts_pay_old_obligations": {
+    "observations": [
+      {
+        "criterion_id": "prior_payout",
+        "status": "confirmed",
+        "quote": "New deposits for unshipped machines are paying refunds on older orders."
+      }
+    ]
+  }
+}
+```
+
+For edges with named criteria, submit `criterion_id` with each judgment. The edge inspector shows each judgment, original quote and outstanding evidence request. Reviewers judge unfamiliar wording and confirm that all passages refer to the same payment, obligation and period.
+
+When an excerpt names a collection agent or describes remittance, withheld proceeds or cash escrow, the review attaches the applicable document request to a Relate distinction and shows the clauses that prompted it. An identified collection agent establishes where to send the payment. Its refund authority remains a separate check.
+
+For retrieval ablation, `eval_graph_ablation.py --manifest data/real_cases/ablation/cases.json` compares **three transparent arms** on the exact same flattened `.rl` records (72 records) and Top-5 candidate / Top-3 question budget:
+1. **`pure_flat`**: Pure TF-IDF over all flattened `.rl` records (no graph priorities, arrangement bindings, or retained-case gating).
+2. **`flat`**: Flattened `.rl` records with shared extraction rules, clue priorities, and retained-case gating (isolating graph reachability only).
+3. **`graph`**: Directed Neo4j Relate traversal (`CONTRASTS_WITH` / `CONFUSABLE_WITH` / `EVOLVES_TO` 1–2 hops) with edge provenance and 2-hop evidence gating.
+
+Add `--env-file .env` to run the same ablation with live BYOK LLM extraction (which also extracts multi-stream `payment_streams[]` and handles unseen passive/causative phrasings with strict verbatim `quote in text` verification).
+
 ### Optional BYOK / Local Ollama Configuration
 Copy `.env.example` to `.env` and set any OpenAI-compatible provider—including **local Ollama (`LLM_BASE_URL=http://127.0.0.1:11434/v1`)** for a 100% local zero-cloud stack, OpenAI, or DeepSeek (`deepseek-chat` / `deepseek-flash`). All demos, evaluations, and tests run reproducibly without any API key.
 
@@ -91,14 +136,18 @@ Copy `.env.example` to `.env` and set any OpenAI-compatible provider—including
 
 | Suite | Mode | Verified Result | Details |
 |---|---|---|---|
-| **Full Unit & Integration Tests** (`tests/`) | Offline (+ real Lean 4) | **37 / 37 OK** (`7.3s`) | Persistence, dedup, user & pack isolation, real contracts, `relate.Vector`, `B75/B76/B78` |
-| **Verified Public Contracts** (`eval_real_cases.py`) | Offline | **6 / 6 PASS** (`54 / 54` checks) | 3 CN public procurement contracts (Gansu, Fujian, Hunan) + 3 US public clauses (`FAR`, `SEC Miltenyi/Bellicum`); SHA-256 & URL provenance in [docs/real-materials.md](docs/real-materials.md) |
+| **Full Unit & Integration Tests** (`tests/`) | Offline (+ real Lean 4) | **64 / 64 OK** | Persistence, user & pack isolation, English review, multi-stream & dual-role refund structures, evidence conflicts, real contracts, `relate.Vector`, `B75/B76/B78`, 3-arm ablation |
+| **Verified Public Contracts** (`eval_real_cases.py`) | Offline & DeepSeek Flash | **6 / 6 PASS** (`54 / 54` checks) | 3 CN public procurement contracts (Gansu, Fujian, Hunan) + 3 US public clauses (`FAR`, `SEC Miltenyi/Bellicum`); SHA-256 & URL provenance in [docs/real-materials.md](docs/real-materials.md) |
+| **3-Arm Retrieval Ablation on Real SEC Contracts** (`eval_graph_ablation.py --manifest data/real_cases/ablation/cases.json`) | Offline & DeepSeek Flash | **`graph` vs `pure_flat`**: Actions **7/7 vs 1/7** (`5–0` paired), Checks **3/4 vs 0/4** (`2–0` paired), Safe Controls **6/6 & 4/4 vs 4/6 & 2/4**; **`graph` vs `flat` (shared rules)**: equal 1-hop hits, `graph` prunes unreachable off-graph trigger (`6` vs `7`) + provides directed path provenance & 2-hop gating | 7 signed SEC EDGAR contracts from CUAD v1 (CCA/Emerson, Pharmagen/CSE, iDreamSky/Dazzle, Miltenyi/Bellicum, Azul/ATR blank L/C, El Banco/Flag Bank, Profound/Philips) + 1 existing SEC safe control + 2 synthetic counterfactuals; provenance in [data/real_cases/ablation/provenance.json](data/real_cases/ablation/provenance.json) |
+| **Multi-Stream & Dual-Role Structural Extraction** (`structmem/streams.py`) | Offline & DeepSeek Flash | Surfaces **non-refundable upfront carve-outs** alongside refundable goods (Miltenyi §8.1 vs §7.6; unseen holdout Berkeley Lights), **split refund executor vs. economic bearer** (iDreamSky §5.7/§7.14; El Banco/Flag Bank §2), and **vendor-beneficiary blank L/C templates + separate deposit return** (Azul Exhibit 13 vs §13.5; unseen holdout LOHA) | Additive `payment_streams[]` & `structural_warnings[]` with every quote verified verbatim (`quote in text`); keeps legacy 4-slot schema 100% backward-compatible |
 | **Counterfactual Prepayment Suite** (`eval_contract_review.py`) | Offline | **18 / 18 PASS** (`72 / 72` facts) | 6/6 paraphrase pairs, 6/6 counterfactual pairs (CN + EN) |
 | **Flat Keyword vs Relate Pipeline** (`eval_flat_baseline.py`) | Offline | **0 FP / 0 FN** vs **4 FP / 4 FN** (synth); **0 FP** vs **3 FP** (public); **5/5** vs **0/5** binary counterfactuals | Compares complete flows; honest limits documented in [docs/oab-prepayment-audit.md](docs/oab-prepayment-audit.md) |
 | **Pluggable Analogy DLC** (`eval_dlc_analogy.py`) | Offline + `relate.Vector` | **17 / 20 Top-1**, **19 / 20 Top-2**, **2 / 2** out-of-graph abstention (`0.12s`) | 22 mechanisms, 18 `CONFUSABLE_WITH`, 22 `EVOLVES_TO` (incl. 4 Core→D7 bridges), 23 English meme-backed & real cases; reaches **20 / 20** with fast BYOK LLM |
 
 ### Honest Boundaries
-- Real signed contracts with an explicit third-party collection agent or split parent-payee/shell-refund structure remain rare in public filings; [data/real_cases/supporting.json](data/real_cases/supporting.json) registers six verified public court/arbitration records proving those structures occur in practice, while the corresponding extractor tests remain transparently labeled `synthetic`.
+- **Offline regex extraction vs. BYOK LLM**: Offline pattern rules exist so every demo, test, and ablation runs reproducibly with zero API keys, but offline regexes naturally miss unseen passive/causative contract syntax (e.g., `Flag Bank` *"cause the Escrow Agent to refund"*, `Profound/Philips` *"returned to Philips in exchange for a full refund"*, and unseen CUAD holdout contracts). Passing `--env-file .env` delegates open-ended legal reading to any BYOK LLM while keeping strict verbatim `quote in text`, directional payer-vs-payee checks, and Relate graph gating.
+- **Ablation transparency**: In `eval_graph_ablation.py`, `pure_flat` (true flat TF-IDF) fails on both precision and safe-case retraction (`1/7` actions, `0/4` checks, `2/4` forbidden-check clean), whereas `flat` (which shares the same extraction rules, clue priorities, and retained-case gating) matches `graph` on 1-hop hits while leaking an unreachable off-graph trigger (`7` vs `6`). Relate's distinct contribution on top of shared rules is directed path provenance, pruning unreachable triggers, and strictly gating multi-hop traversal (`B37a → B38 → B78`) on verified per-criterion evidence.
+- **Public contract coverage**: Real signed contracts with an explicit third-party collection agent or split parent-payee/shell-refund structure remain rare in public filings; [data/real_cases/ablation/provenance.json](data/real_cases/ablation/provenance.json) adds seven verbatim signed SEC EDGAR contracts (CUAD v1, CC BY 4.0) alongside the six court/arbitration records in [data/real_cases/supporting.json](data/real_cases/supporting.json).
 - Swapping a `.rl` file hot-swaps ontology, disambiguation boundaries, evolution warnings, `relate.Vector` indices, anchored cases, and axiom bindings; domain-specific multi-slot extractors (such as `structmem/prepayment.py`) sit as thin vertical adapters on top of the `.rl` substrate.
 - See [docs/DEMO_SCRIPT_90S.md](docs/DEMO_SCRIPT_90S.md) for a step-by-step 90-second Devpost video recording guide.
 

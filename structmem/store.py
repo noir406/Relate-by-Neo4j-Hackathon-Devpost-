@@ -54,6 +54,8 @@ class RelateMemoryStore:
             self.pack = rows[0] if rows else {"id": "public-demo", "version": load_pack()["version"]}
             if seed_doc is not None and self.pack != {"id": seed_doc["id"], "version": seed_doc["version"]}:
                 raise ValueError(f"This Relate file is bound to {self.pack['id']}@{self.pack['version']}. Use a separate file for the selected package.")
+            if seed_doc is not None:
+                self._install_edge_contracts(seed_doc)
             return self.stats()
 
         doc = load_pack() if seed_doc is None else seed_doc
@@ -69,6 +71,20 @@ class RelateMemoryStore:
         finally:
             self.db.autocommit = True
         return self.stats()
+
+    def _install_edge_contracts(self, doc: dict[str, Any]) -> None:
+        for edge in doc.get("evolves_to", []):
+            if edge.get("evidence_contract"):
+                self.db.execute(
+                    """
+                    MATCH (:Mechanism {id:$source})-[e:EVOLVES_TO]->(:Mechanism {id:$target})
+                    WHERE e.condition_id = $condition AND e.trigger = $trigger
+                       AND (e.contract_json IS NULL OR e.contract_json <> $contract)
+                    SET e.contract_json = $contract
+                    """,
+                    {"source": edge["from_id"], "target": edge["to_id"], "condition": edge["condition_id"],
+                     "trigger": edge["trigger"], "contract": json.dumps(edge["evidence_contract"], ensure_ascii=False)},
+                )
 
     def _seed(self, doc: dict[str, Any], include_synthetic_demo: bool) -> None:
         self.db.execute("CREATE (:MechanismPack {id:$id, version:$version})", self.pack)
@@ -118,7 +134,8 @@ class RelateMemoryStore:
                     prob: $prob,
                     condition_id: $condition_id,
                     trigger: $trigger,
-                    evidence_note: $evidence_note
+                    evidence_note: $evidence_note,
+                    contract_json: $contract_json
                 }]->(v)
                 """,
                 {
@@ -128,6 +145,7 @@ class RelateMemoryStore:
                     "condition_id": e.get("condition_id", ""),
                     "trigger": e["trigger"],
                     "evidence_note": e.get("evidence_note", ""),
+                    "contract_json": json.dumps(e["evidence_contract"], ensure_ascii=False) if e.get("evidence_contract") else None,
                 },
             )
 
@@ -430,7 +448,7 @@ class RelateMemoryStore:
             for r in hits
         ]
 
-    def query_mechanism_context(self, mechanism_id: str, max_next_hops: int = 3) -> dict[str, Any]:
+    def query_mechanism_context(self, mechanism_id: str, max_next_hops: int | None = 3) -> dict[str, Any]:
         mech = self.get_mechanism(mechanism_id)
         if not mech:
             return {
@@ -463,18 +481,26 @@ class RelateMemoryStore:
             "axioms": self.list_axioms(mechanism_id),
         }
 
-    def evolution_neighbors(self, mechanism_id: str, limit: int = 3) -> list[dict[str, Any]]:
-        return self._rows(
-            """
-            MATCH (m:Mechanism {id: $id})-[e:EVOLVES_TO]->(n:Mechanism)
+    def evolution_neighbors(self, mechanism_id: str, limit: int | None = 3) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"id": mechanism_id}
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = "LIMIT $limit"
+            params["limit"] = max(0, min(int(limit), 20))
+        rows = self._rows(
+            f"""
+            MATCH (m:Mechanism {{id: $id}})-[e:EVOLVES_TO]->(n:Mechanism)
             RETURN n.id AS to_id, n.name AS to_name, n.summary AS to_summary,
                    e.prob AS prob, e.condition_id AS condition_id, e.trigger AS trigger,
-                   e.evidence_note AS evidence_note
-            ORDER BY e.prob DESC, n.id
-            LIMIT $limit
+                   e.evidence_note AS evidence_note, e.contract_json AS contract_json
+            ORDER BY e.prob DESC, n.id, e.condition_id
+            {limit_clause}
             """,
-            {"id": mechanism_id, "limit": max(0, min(int(limit), 20))},
+            params,
         )
+        for row in rows:
+            row["evidence_contract"] = json.loads(row.pop("contract_json") or "{}")
+        return rows
 
     def list_axioms(self, mechanism_id: str | None = None) -> list[dict[str, Any]]:
         axioms = self._rows(

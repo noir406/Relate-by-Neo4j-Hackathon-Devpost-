@@ -504,98 +504,257 @@
       "to_id": "B17b",
       "condition_id": "nominal_counterparty_controls_nothing",
       "trigger": "The named refund obligor has no operational authority and a separate entity controls execution or funds.",
-      "evidence_note": "Check signing powers, ownership of the payout account and who directs performance."
+      "evidence_note": "Check signing powers, ownership of the payout account and who directs performance.",
+      "evidence_contract": {
+        "required_artifact": "Request the signed collection authorization and account mandate. Verify ownership of the payout account and who can authorize refunds.",
+        "confirm_if": "The executed agreements and account mandate show that the named refund obligor lacks both signing authority and control over the funds.",
+        "prune_if": "The signed authority and account mandate show that the named refund obligor can direct and execute the refund.",
+        "missing_proof": "A distinct payee or affiliate account identifies who may collect. The executed authorization and account mandate are still needed to establish control.",
+        "clue_patterns": [
+          "(?=.*\\b(?:payments?|payee|receipts?|collections?|advance|deposits?|refunds?|accounts?|proceeds|fees?)\\b)(?=.*\\b(?:collection agent|third[- ]party|affiliate|on behalf of|treasury team|bank signing mandate|signing powers)\\b)",
+          "(?=.*(?:收款|代收|预付款|退款|账户))(?=.*(?:代收|第三方|关联方|关联公司|集团资金中心))"
+        ],
+        "weak_clue_patterns": [
+          "(?:the )?(?:payment|payments|advance) (?:is to|may be made to|shall be made to) an account designated by (?:the )?(?:seller|supplier) or (?:its |a )(?:local )?affiliate",
+          "(?:货款|预付款)支付至(?:供货方|乙方|卖方)(?:或其关联公司|或其关联方)指定(?:的)?账户"
+        ]
+      }
     },
     {
       "from_id": "B37a",
       "to_id": "B38",
       "condition_id": "current_receipts_pay_old_obligations",
       "trigger": "Current customer receipts are used to settle earlier outstanding obligations and repayment requires continued new receipts.",
-      "evidence_note": "Trace incoming receipt batches to the vintage of the obligations paid."
+      "evidence_note": "Trace incoming receipt batches to the vintage of the obligations paid.",
+      "evidence_contract": {
+        "required_artifact": "Request a receipt-to-payout reconciliation ledger matched by obligation date and payment batch.",
+        "confirm_if": "Bank settlements and reconciled ledger entries show that new customer advances actually paid overdue refunds or obligations from earlier batches.",
+        "prune_if": "Reconciled payments or segregated account records show that new receipts stayed with the current contract and prior refunds were paid separately.",
+        "missing_proof": "A shared ledger or a cash schedule listing both groups does not trace the funds. Request settlement records linking individual receipts to each payout.",
+        "clue_patterns": [
+          "(?=.*(?:\\b(?:new|current)\\s+(?:customer\\s+)?(?:orders?|receipts?|deposits?|payments?)\\b))(?=.*(?:\\b(?:old(?:er)?|prior|earlier|outstanding)\\b.{0,42}\\b(?:orders?|projects?|refunds?|balances?|commitments?|obligations?)\\b))",
+          "(?:same (?:treasury )?(?:pooling|clearing|settlement) (?:account|ledger)|shared (?:cash |treasury )?pool(?:ing ledger)?)",
+          "(?=.*(?:新(?:单|客户|订单|收款|资金|预付款)|本期.{0,16}(?:收款|回款)))(?=.*(?:旧(?:单|款|退款|项目|债务)|历史(?:款项|退款|欠款)|往期(?:退款|义务)))",
+          "列在同一(?:归集)?科目|共用(?:同一)?(?:归集科目|资金池|清算账户)"
+        ],
+        "weak_clue_patterns": [
+          "(?:新旧|新老)项目(?:列在同一(?:归集)?科目|共用(?:同一)?(?:归集科目|资金池|清算账户))",
+          "(?:the )?(?:old and new|new and old) projects (?:(?:are |were )?(?:recorded|listed|grouped) in|share[ds]?) (?:the |a )?(?:same (?:treasury )?(?:pooling|clearing|settlement) (?:account|ledger)|shared (?:cash |treasury )?pool(?:ing ledger)?)",
+          "(?:the )?cash schedule lists deposits from (?:\\b(?:new|current)\\s+(?:customer\\s+)?(?:orders?|receipts?|deposits?|payments?)\\b) alongside (?:\\b(?:old(?:er)?|prior|earlier|outstanding)\\b.{0,42}\\b(?:orders?|projects?|refunds?|balances?|commitments?|obligations?)\\b)(?: on (?:\\b(?:old(?:er)?|prior|earlier|outstanding)\\b.{0,42}\\b(?:orders?|projects?|refunds?|balances?|commitments?|obligations?)\\b))?",
+          "(?:the |a )?(?:same (?:treasury )?(?:pooling|clearing|settlement) (?:account|ledger)|shared (?:cash |treasury )?pool(?:ing ledger)?)"
+        ],
+        "polarity_contradict_confirm": [
+          "^(?:new|current) (?:customer )?(?:receipts|deposits|advances) (?:were|are) (?:not|never) (?:used|applied) to (?:pay|settle|cover) (?:earlier|prior|older|previous)",
+          "^(?:新收款|新收预付款|本期收款)(?:并未|没有|未曾|绝不)(?:用于|支付|偿还|抵冲).{0,10}(?:往期|旧|前期|历史)"
+        ],
+        "polarity_contradict_refute": [
+          "^(?:new|current) (?:customer )?(?:receipts|deposits|advances) (?:were|are) (?:actually |directly )?used to (?:pay|settle|cover) (?:earlier|prior|older|previous)"
+        ],
+        "criteria": [
+          {
+            "id": "prior_payout",
+            "label": "New receipts paid earlier obligations",
+            "required_artifact": "Request matched bank settlements and ledger entries tracing each receipt to an earlier payout.",
+            "confirm_if": "The settlement date and references link a new receipt to payment of a named earlier refund or obligation.",
+            "prune_if": "The reconciled records show a different funding source paid those earlier obligations.",
+            "indicators": [
+              "\\b(?:paid|paying|used|wired|disbursed|settled)\\b.{0,85}\\b(?:refunds?|cancellations?|obligations?)\\b",
+              "(?:实际|逐笔|已经).{0,14}(?:支付|偿还|划付|划入).{0,18}(?:旧|往期|历史|前期)"
+            ]
+          },
+          {
+            "id": "rollover_dependency",
+            "label": "Refunds depend on continued receipts",
+            "required_artifact": "Request the cash forecast and evidence of funds available independently of future orders.",
+            "confirm_if": "The cash forecast shows that the company cannot pay earlier obligations on time without further customer receipts.",
+            "prune_if": "Available, independently committed funds are sufficient to pay the earlier obligations on time.",
+            "indicators": [
+              "\\b(?:depend(?:s|ed)? on|rel(?:y|ies|ied) on|cannot[^.;]{0,70}without|cash forecast|committed funds)\\b",
+              "(?:依赖|必须依靠|无法脱离|缺少).{0,24}(?:持续|后续|新订单|新收款|独立资金)"
+            ]
+          }
+        ]
+      }
     },
     {
       "from_id": "B46",
       "to_id": "B38",
       "condition_id": "backstop_enables_rollover",
       "trigger": "After a backstop enables higher exposure, new receipts become necessary to pay earlier commitments.",
-      "evidence_note": "Compare funding sources and obligation vintages before and after the backstop."
+      "evidence_note": "Compare funding sources and obligation vintages before and after the backstop.",
+      "evidence_contract": {
+        "required_artifact": "Request funding-source reconciliations and dated obligation ledgers from before and after the backstop.",
+        "confirm_if": "After the backstop took effect, the operator used new proceeds to settle earlier obligations and depended on those proceeds.",
+        "prune_if": "The records show prior obligations were covered independently and current receipts remained ring-fenced.",
+        "missing_proof": "Current evidence does not establish the trigger. Request funding-source reconciliations and dated obligation ledgers from before and after the backstop."
+      }
     },
     {
       "from_id": "B17b",
       "to_id": "B37a",
       "condition_id": "operator_retains_proceeds",
       "trigger": "The controlling operator receives the proceeds while refund liability is expressly left with the nominal party.",
-      "evidence_note": "Read the payout instructions and enforceable refund clause together."
+      "evidence_note": "Read the payout instructions and enforceable refund clause together.",
+      "evidence_contract": {
+        "required_artifact": "Request the payout instructions and the executed refund clause for the same advance.",
+        "confirm_if": "The records show the operator retained the funds while only the separate contracting entity owed the refund.",
+        "prune_if": "The operator is bound to refund the advance or passes the proceeds to the entity that owes refunds.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the payout instructions and the executed refund clause for the same advance."
+      }
     },
     {
       "from_id": "B38",
       "to_id": "B78",
       "condition_id": "rollover_shortfall_forces_exit",
       "trigger": "A missed funding cycle triggers an irreversible shutdown and no independent funding or replacement capacity is available.",
-      "evidence_note": "Find the minimum liquidity threshold, deadline and restart capability."
+      "evidence_note": "Find the minimum liquidity threshold, deadline and restart capability.",
+      "evidence_contract": {
+        "required_artifact": "Request the liquidity forecast, cancellation deadline and evidence of committed replacement capacity.",
+        "confirm_if": "Missing the next inflow would trigger permanent cancellation before independent financing or a replacement becomes available.",
+        "prune_if": "Committed independent funding or replacement capacity can prevent an irreversible shutdown.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the liquidity forecast, cancellation deadline and evidence of committed replacement capacity.",
+        "criteria": [
+          {
+            "id": "irreversible_deadline",
+            "label": "A missed inflow causes irreversible closure",
+            "required_artifact": "Request the binding cancellation or shutdown terms and the dated liquidity forecast.",
+            "confirm_if": "The records identify the deadline and show that missing the inflow permanently ends the operating option.",
+            "prune_if": "The operating option can be restarted or the relevant deadline is not triggered by the shortfall.",
+            "indicators": [
+              "\\b(?:canceled permanently|cancelled permanently|irreversib\\w*|shutdown|restart(?:ed)?|permanent closure)\\b",
+              "永久(?:停产|停摆|取消)|不可逆"
+            ]
+          },
+          {
+            "id": "no_replacement",
+            "label": "No replacement is available before the deadline",
+            "required_artifact": "Request committed alternative finance and replacement capacity, with dates.",
+            "confirm_if": "The operator has no available, committed funding or replacement capacity before the deadline.",
+            "prune_if": "A committed independent source or replacement comes on line in time.",
+            "indicators": [
+              "\\b(?:replacement financ\\w*|replacement capacity|independent standby facility|replacement production slot|replacement slot)\\b",
+              "替代(?:融资|产能|资金)"
+            ]
+          }
+        ]
+      }
     },
     {
       "from_id": "B78",
       "to_id": "B46",
       "condition_id": "backstop_changes_risk_behavior",
       "trigger": "After a credible external backstop removes a shut-down consequence for the decision maker, that party increases its exposure.",
-      "evidence_note": "Compare authorized exposure before and after the backstop announcement."
+      "evidence_note": "Compare authorized exposure before and after the backstop announcement.",
+      "evidence_contract": {
+        "required_artifact": "Request authorized exposure limits and decision records before and after the announced backstop.",
+        "confirm_if": "Approved exposure rose after decision-makers relied on the backstop to absorb the downside.",
+        "prune_if": "Exposure stayed within the original limits or increased for a separately documented reason.",
+        "missing_proof": "Current evidence does not establish the trigger. Request authorized exposure limits and decision records before and after the announced backstop."
+      }
     },
     {
       "from_id": "B62",
       "to_id": "B38",
       "condition_id": "sunk_cost_continuation_uses_new_advances",
       "trigger": "Continued funding motivated by past spend starts using new customer advances to pay pre-existing commitments.",
-      "evidence_note": "Check approval notes for the reason to continue and trace how the next advances are spent."
+      "evidence_note": "Check approval notes for the reason to continue and trace how the next advances are spent.",
+      "evidence_contract": {
+        "required_artifact": "Request the continuation approval memo and the allocation ledger for the next advances.",
+        "confirm_if": "The memo ties the decision to past spend and the ledger traces new advances to old obligations.",
+        "prune_if": "Current economics justify continuation and separate funds cover old obligations.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the continuation approval memo and the allocation ledger for the next advances."
+      }
     },
     {
       "from_id": "B63",
       "to_id": "B62",
       "condition_id": "initial_quote_causes_commitment_then_escalation",
       "trigger": "A price anchored decision creates irreversible spending, and reviewers later justify another round by pointing to that past spend.",
-      "evidence_note": "Compare the decision memo for initial entry and the memo for the next budget."
+      "evidence_note": "Compare the decision memo for initial entry and the memo for the next budget.",
+      "evidence_contract": {
+        "required_artifact": "Request the initial bid comparison and dated records approving additional budget.",
+        "confirm_if": "The reference price drove entry and past spending was then used to justify escalation.",
+        "prune_if": "Independent valuations justified entry and later funding was approved on current economics.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the initial bid comparison and dated records approving additional budget."
+      }
     },
     {
       "from_id": "B72",
       "to_id": "B60",
       "condition_id": "revocation_response_has_no_owner",
       "trigger": "The upstream authority withdraws authorization, and the replacement process has no named team accountable for action.",
-      "evidence_note": "Check the authorization notice and responsibility matrix or handoff."
+      "evidence_note": "Check the authorization notice and responsibility matrix or handoff.",
+      "evidence_contract": {
+        "required_artifact": "Request the revocation notice, handoff log and named responsibility matrix.",
+        "confirm_if": "The revocation stopped the authority and no assigned owner accepted the remediation handoff.",
+        "prune_if": "A named owner accepted responsibility and had authority to complete remediation.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the revocation notice, handoff log and named responsibility matrix."
+      }
     },
     {
       "from_id": "B60",
       "to_id": "B47",
       "condition_id": "ownerless_queue_rewards_closure_counts",
       "trigger": "The ownerless queue adopts a per-ticket incentive, and reward recipients start splitting or inventing tickets.",
-      "evidence_note": "Inspect the incentive rule and team-level handling of duplicated tickets."
+      "evidence_note": "Inspect the incentive rule and team-level handling of duplicated tickets.",
+      "evidence_contract": {
+        "required_artifact": "Request the queue policies, incentive formula and samples of duplicated ticket closures.",
+        "confirm_if": "Without an assigned owner, staff earned credit for closures by splitting or duplicating tickets.",
+        "prune_if": "Ticket credit required independent validation and duplicate closures earned no extra credit.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the queue policies, incentive formula and samples of duplicated ticket closures."
+      }
     },
     {
       "from_id": "B47",
       "to_id": "B58",
       "condition_id": "gamed_counts_flood_review_queue",
       "trigger": "Incentive-inflated signals repeatedly trigger reviews and acknowledgement of later genuine alerts declines.",
-      "evidence_note": "Compare repeated signal counts, review outcomes and response times."
+      "evidence_note": "Compare repeated signal counts, review outcomes and response times.",
+      "evidence_contract": {
+        "required_artifact": "Request repeated-signal counts, review outcomes and response times.",
+        "confirm_if": "Inflated signals entered the review queue and delayed meaningful cases.",
+        "prune_if": "Deduplication caught inflated counts before they reached the queue or response times stayed within targets.",
+        "missing_proof": "Current evidence does not establish the trigger. Request repeated-signal counts, review outcomes and response times."
+      }
     },
     {
       "from_id": "B75",
       "to_id": "B58",
       "condition_id": "false_flags_degrade_attention",
       "trigger": "Repeated false alerts are documented and reviewers subsequently ignore or silence the stream.",
-      "evidence_note": "Compare adjudicated alerts with acknowledgements and incidents missed later."
+      "evidence_note": "Compare adjudicated alerts with acknowledgements and incidents missed later.",
+      "evidence_contract": {
+        "required_artifact": "Request independently adjudicated alerts, reader acknowledgements and the later incident history.",
+        "confirm_if": "A high share of false flags preceded reduced acknowledgement and missed incidents.",
+        "prune_if": "Acknowledgement remained stable or the missed incidents arose from an independently documented cause.",
+        "missing_proof": "Current evidence does not establish the trigger. Request independently adjudicated alerts, reader acknowledgements and the later incident history."
+      }
     },
     {
       "from_id": "B76",
       "to_id": "B75",
       "condition_id": "pooled_threshold_low_base_rate",
       "trigger": "A pooled evaluation is used to apply one threshold to strata with very different base rates and a target stratum develops more false flags than true ones.",
-      "evidence_note": "Check the deployment threshold and confusion counts separately for each stratum."
+      "evidence_note": "Check the deployment threshold and confusion counts separately for each stratum.",
+      "evidence_contract": {
+        "required_artifact": "Request the threshold configuration and confusion counts for each deployment stratum.",
+        "confirm_if": "The pooled threshold produced more false than true flags in the low-prevalence stratum.",
+        "prune_if": "Stratum-specific results show false flags do not exceed true flags at the deployed threshold.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the threshold configuration and confusion counts for each deployment stratum."
+      }
     },
     {
       "from_id": "B58",
       "to_id": "B60",
       "condition_id": "disabled_alert_has_no_followup_owner",
       "trigger": "After repeated false alerts, the alert stream is muted with no named owner for genuine incidents.",
-      "evidence_note": "Look up the muting decision and incident handoff."
+      "evidence_note": "Look up the muting decision and incident handoff.",
+      "evidence_contract": {
+        "required_artifact": "Request the muting decision, incident handoff and owner acknowledgement.",
+        "confirm_if": "The alert was disabled and no named owner accepted the follow-up.",
+        "prune_if": "An identified owner accepted a documented replacement check or incident review.",
+        "missing_proof": "Current evidence does not establish the trigger. Request the muting decision, incident handoff and owner acknowledgement."
+      }
     }
   ],
   "axioms": [

@@ -1,0 +1,41 @@
+GLOBAL MAINTENANCE AGREEMENT Contract No. DS/CS-3957/14 issue 7
+
+Between
+
+AZUL LINHAS AÉREAS BRASILEIRAS S/A (as Company)
+
+and
+
+AVIONS DE TRANSPORT REGIONAL, G.I.E. (as Repairer)
+
+March 9th, 2015
+
+13.1 As per provisions of Clause 17 ("Conditions precedent"), and unless otherwise agreed by the Parties, the Company shall pay the Security Deposit to the Repairer in an amount equal to the aggregate of:     (i) [*****], as per Exhibit 14 ("Price conditions"); and,     (ii) [*****] of the value of the Stock.
+
+For the sake of clarity, the global amount of Security Deposit payable at the time of the Signing Date shall be [*****].   13.2 Such Security Deposit shall be constituted either, as follows, at the option of the Company:     (i) a cash deposit by SWIFT wire transfer to the bank account indicated in Clause 12.2 (iv); or,
+
+  (ii) one (1) LOC with a validity of at least [*****], acceptable to the Repairer acting reasonably. Such LOC shall be renewed and its confirmation extended, at the latest [*****] before the expiry of each previous LOC; all costs incurred as a result of the issuance and confirmation of the LOC shall be borne by the Company.
+
+It is agreed that the Security Deposit must be available for the period ending [*****] after the Term; such Security Deposit shall be the property of the Repairer and shall be non-refundable except as set out in this Agreement.
+
+EXHIBIT 13 - FORM OF STANDBY LETTER OF CREDIT
+
+By swift message to our addressee BANK NATIXIS (SWIFT Code: CCBPFRPP)
+
+Issuing Bank: (NAME AND ADDRESS) Issuing Bank SWIFT Code: Confirming Bank: Applicant: Beneficiary: ATR
+
+StandBy Letter of Credit reference:
+
+By order of [AZUL NAME], located at [AZUL ADDRESS], we hereby issue our irrevocable and confirmed StandBy Letter of Credit in favour of Avions de Transport Régional, located 1 allée Pierre Nadot 31712 Blagnac, France ("ATR"), for the aggregate amount of USD XXXX (XXX USD) available for the period ending twelve (12) Months after the Term of the GMA (as defined below);
+
+Available by payment at sight by NATIXIS against your written demand bearing the Clause drawn under irrevocable StandBy Letter of credit (letter of credit reference) issued by (issuing bank name and address) accompanied by the following document:   - Beneficiary's signed certificate specifying the amount drawn and stating:     (1) that the amount claimed is due and payable by [AZUL NAME] in connection with the Global Maintenance Agreement between ATR asthe Repairer and [AZUL NAME] as the Company executed on (date) for the XXX [Services] (the "GMA"); and,     (2) that the Beneficiary has requested payment of the amount claimed from [AZUL NAME] who is in default.
+
+Partial drawings are permitted.
+
+The Beneficiary shall not be entitled to assign or transfer any right, title or interest in this StandBy Letter of Credit to any other party.
+
+All banking charges and commissions are for the account of the Applicant.
+
+This StandBy Letter of Credit is subject to the 2007 revision of the Uniform Customs and Practices for Documentary Credits of the International Chamber of Commerce Publication 600.
+
+This StandBy Letter of Credit will take effect on the (date).

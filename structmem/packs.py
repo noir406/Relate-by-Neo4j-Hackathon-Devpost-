@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 
@@ -61,6 +62,40 @@ def validate_pack(doc: dict[str, Any]) -> None:
             if condition_id in condition_ids:
                 raise ValueError(f"Duplicate condition ID: {condition_id}.")
             condition_ids.add(condition_id)
+        if "evidence_contract" in edge:
+            contract = edge["evidence_contract"]
+            if not condition_id or not isinstance(contract, dict) or not all(
+                isinstance(contract.get(key), str) and contract[key].strip()
+                for key in ("required_artifact", "confirm_if", "prune_if", "missing_proof")
+            ):
+                raise ValueError(f"Incomplete evidence contract for {condition_id!r}.")
+            for key in ("clue_patterns", "weak_clue_patterns", "polarity_contradict_confirm", "polarity_contradict_refute"):
+                patterns = contract.get(key, [])
+                if not isinstance(patterns, list) or any(not isinstance(pattern, str) or not pattern.strip() for pattern in patterns):
+                    raise ValueError(f"Invalid {key} for {condition_id}.")
+                try:
+                    for pattern in patterns:
+                        re.compile(pattern)
+                except re.error as error:
+                    raise ValueError(f"Invalid {key} for {condition_id}: {error}") from error
+            criteria = contract.get("criteria", [])
+            if not isinstance(criteria, list) or any(
+                not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key].strip()
+                    for key in ("id", "label", "required_artifact", "confirm_if", "prune_if"))
+                for row in criteria
+            ):
+                raise ValueError(f"Invalid evidence criteria for {condition_id}.")
+            if len({row["id"] for row in criteria}) != len(criteria):
+                raise ValueError(f"Duplicate evidence criterion for {condition_id}.")
+            for criterion in criteria:
+                indicators = criterion.get("indicators", [])
+                if not isinstance(indicators, list) or not all(isinstance(pattern, str) and pattern.strip() for pattern in indicators):
+                    raise ValueError(f"Invalid indicators for {condition_id}/{criterion['id']}.")
+                try:
+                    for pattern in indicators:
+                        re.compile(pattern)
+                except re.error as error:
+                    raise ValueError(f"Invalid indicators for {condition_id}/{criterion['id']}: {error}") from error
     for item in doc.get("axioms", []) + doc.get("synthetic_demo_memories", []):
         if item["mechanism_id"] not in ids:
             raise ValueError(f"Unknown mechanism on {item['id']}: {item['mechanism_id']}.")

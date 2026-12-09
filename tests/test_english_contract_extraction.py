@@ -140,3 +140,54 @@ class EnglishContractExtractionTests(unittest.TestCase):
         facts = extract_facts(text)
         self.assertEqual(facts['payment']['value'], 'Ridgeway Holdings Ltd')
         self.assertEqual(facts['backstop']['state'], 'covered')
+
+    def test_expired_or_excluded_guarantee_cannot_cover_the_advance(self):
+        base = (
+            "Payment recipient: Ridgeway Holdings Ltd\n"
+            "Delivery party: Ridgeway Equipment Ltd\n"
+            "Refund obligor: Ridgeway Equipment Ltd\n"
+        )
+        statement = "The bank has issued an advance payment refund guarantee in favor of the Buyer."
+        service = StructMemService(mechanism_pack="project-decisions")
+        self.addCleanup(service.close)
+        for quote, expected in (
+            (statement, "backstopped"),
+            (statement + " The guarantee has not expired.", "backstopped"),
+            ("The advance payment guarantee in favor of the Buyer has expired.", "transferred"),
+            (statement + " The guarantee excludes the advance under this contract.", "transferred"),
+        ):
+            for model_mode in (False, True):
+                with self.subTest(quote=quote, model_mode=model_mode):
+                    model = Mock() if model_mode else None
+                    if model:
+                        rows = {field: [] for field in FIELDS}
+                        cited = statement if statement in quote else quote
+                        rows["backstop"] = [{"value": cited, "quote": cited}]
+                        model.chat.return_value = (json.dumps(rows), 0, 0)
+                    result = review_prepayment(service.store, base + quote, model)
+                    self.assertEqual(result["assessment"], expected)
+                    self.assertIn(result["facts"]["backstop"]["quote"], base + quote)
+
+    def test_model_cannot_use_delivery_as_refund_evidence(self):
+        delivery = "Delivery party: Ridgeway Equipment Ltd"
+        refund = "Refund obligor: Holdings Ltd"
+        rows = {field: [] for field in FIELDS}
+        rows["refund"] = [{"value": "Ridgeway Equipment Ltd", "quote": delivery}]
+        model = Mock()
+        model.chat.return_value = (json.dumps(rows), 0, False)
+        service = StructMemService(mechanism_pack="project-decisions")
+        self.addCleanup(service.close)
+        result = review_prepayment(service.store, "\n".join(("Payment recipient: Ridgeway Equipment Ltd", delivery, refund)), model)
+        self.assertEqual(result["assessment"], "transferred")
+        self.assertEqual(result["facts"]["refund"]["quote"], refund)
+        self.assertEqual(result["facts"]["refund"]["sources"], ["pattern"])
+
+    def test_valid_model_quote_does_not_hide_a_conflicting_refund_clause(self):
+        clauses = ["Refund obligor: Equipment Ltd", "Refund obligor: Holdings Ltd"]
+        model = Mock()
+        rows = {field: [] for field in FIELDS}
+        rows["refund"] = [{"value": "Equipment Ltd", "quote": clauses[0]}]
+        model.chat.return_value = (json.dumps(rows), 0, False)
+        fact = extract_facts("\n".join(clauses), model)["refund"]
+        self.assertEqual(fact["state"], "unclear")
+        self.assertEqual(fact["conflicting_quotes"], clauses)

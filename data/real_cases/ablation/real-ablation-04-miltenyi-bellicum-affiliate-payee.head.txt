@@ -1,0 +1,9 @@
+This Supply Agreement (this "Agreement") is made and entered into, effective as of March 27, 2019 (the "Effective Date"), by and between Miltenyi Biotec GmbH, a German corporation having an address at Friedrich-Ebert-Str. 68, 51429 Bergisch Gladbach, Germany (hereinafter referred to as "Miltenyi"), and Bellicum Pharmaceuticals, Inc., a US corporation, having a registered office at 2130 West Holcombe Boulevard, Suite 800, Houston, TX 77030 (on behalf of itself and its Affiliates, individually and collectively referred to as "Bellicum"). Miltenyi and Bellicum are sometimes referred to herein individually as a "Party" and collectively as the "Parties."
+
+(a) Product Specifications. Miltenyi shall manufacture or have manufactured the Miltenyi Products to meet the agreed Product Specifications, as then in effect, as published by Miltenyi from time to time, or as set forth in the Quality Agreement, as applicable.
+
+8.5 Payment Terms. The payment terms for all payments made by Bellicum for purchased Miltenyi Products shall be as follows:
+
+(a) Except as otherwise provided herein, all undisputed and properly due payments are payable within [...***...] days of Bellicum's receipt of each invoice corresponding to a shipment of Miltenyi Products by Miltenyi, such invoices to be issued by Miltenyi or the applicable Miltenyi Affiliate in the Forecast Territory.
+
+(b) Bellicum shall make all payments by wire transfer or electronic fund transfer in immediately available funds to an account designated by Miltenyi or its local Affiliate in the Forecast Territory, as applicable. All payments by Bellicum to Miltenyi or its Affiliate (as the case may be) under this Agreement shall be made in the local currency that applies to the Miltenyi company that is assigned to fulfill the respective Purchase Order for Miltenyi Products.

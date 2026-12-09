@@ -46,13 +46,20 @@ HTML_UI = r"""<!doctype html>
     <div class="intro"><h1>Prepayment review</h1><p>Trace who gets paid, who owes the refund, and what protects the advance.</p></div>
     <div class="controls" aria-label="Contract examples">
       <button class="primary" type="button" data-case="split">Run example</button>
+      <button type="button" data-case="partial">Partial Contract</button>
       <button type="button" data-case="safe">Real US SEC clause (Retained)</button>
-      <button type="button" data-case="guarantee">Real Public Guarantee (Backstopped)</button>
+      <button type="button" data-case="guarantee">Real Public Guarantee (Chinese source)</button>
       <button class="edit" type="button" id="openContract" aria-controls="contractEditor" aria-expanded="false">Review contract</button>
     </div>
     <form id="contractEditor" class="editor" hidden>
       <label for="prepaymentText">Contract text</label>
       <textarea id="prepaymentText" rows="5" spellcheck="false" placeholder="Paste the payment, delivery, refund, and security clauses"></textarea>
+      <details>
+        <summary>Apply reviewer evidence</summary>
+        <label for="contractEvidence">Condition evidence (JSON)</label>
+        <textarea id="contractEvidence" rows="3" spellcheck="false" aria-describedby="conditionFormat"></textarea>
+        <p id="conditionFormat">For each edge, submit observations with a criterion ID, a judgment, and an exact quote from the text.</p>
+      </details>
       <div class="editor-actions"><button class="primary" type="submit">Analyze text</button><span id="editorNote"></span></div>
     </form>
     <p id="prepaymentStatus" class="status" role="status"></p>
@@ -88,6 +95,9 @@ HTML_UI = r"""<!doctype html>
         <section class="findings" id="comparison"><h2>Compare the evidence</h2><div id="comparisonRows"></div></section>
         <section class="findings checklist"><h2>What to verify next</h2><ol id="questionRows"></ol></section>
       </div>
+      <details class="findings" id="prunedPaths" hidden>
+        <summary>Ruled-out paths</summary><div id="prunedPathRows"></div>
+      </details>
     </div>
     </div>
     <details class="tools">
@@ -118,7 +128,9 @@ HTML_UI = r"""<!doctype html>
             <label for="conditions">Condition evidence (JSON)</label><textarea id="conditions" rows="2"></textarea>
           </details>
           <button type="submit">Query Relate (.rl)</button>
-          <p id="reviewOut" role="status"></p><pre id="searchOut" aria-live="polite"></pre>
+          <p id="reviewOut" role="status"></p>
+          <section id="evidenceConflicts" aria-label="Conflicting evidence" aria-live="polite" hidden></section>
+          <pre id="searchOut" aria-live="polite"></pre>
         </form>
       </div>
     </details>
@@ -331,9 +343,27 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk .finding p, #structmem-review-desk .finding small { color: var(--muted); overflow-wrap: anywhere; font-size: 11px; }
 #structmem-review-desk .checklist ol { display: grid; gap: 9px; margin: 8px 0 0; padding-inline-start: 21px; font-size: 12px; }
 #structmem-review-desk .checklist li::marker { color: var(--accent); font-family: var(--mono); font-weight: 700; }
+#structmem-review-desk .checklist .path-check { padding: 7px 9px; border-left: 2px solid var(--red); background: var(--raised); border-radius: 4px; }
+#structmem-review-desk .path-check header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; margin-bottom: 4px; }
+#structmem-review-desk .path-check code { color: var(--accent); }
+#structmem-review-desk .path-check small { color: var(--muted); }
+#structmem-review-desk .criterion-rows { margin: 8px 0; padding-left: 24px; }
+#structmem-review-desk .criterion-rows li { padding-block: 5px; }
+#structmem-review-desk .criterion-rows small { display: block; color: var(--muted); }
+#structmem-review-desk #prunedPaths { margin-top: 12px; }
+#structmem-review-desk .decision-criteria { margin: 6px 0 0; font-size: 11px; }
+#structmem-review-desk .decision-criteria dt { font-weight: 700; margin-top: 4px; }
+#structmem-review-desk .decision-criteria dd { margin: 1px 0 0; color: var(--muted); }
 #structmem-review-desk .tool-grid { margin-top: 12px; }
 #structmem-review-desk .tool-grid code { color: var(--muted); font-size: 11px; }
 #structmem-review-desk .tool-grid form > details { margin-block: 6px; }
+#structmem-review-desk #evidenceConflicts article { margin-block: 8px; padding: 8px; border-left: 2px solid var(--amber); background: var(--raised); border-radius: 4px; }
+#structmem-review-desk .conflict-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-block: 6px; }
+#structmem-review-desk .conflict-columns section { padding: 7px; border: 1px solid var(--line); border-radius: 4px; min-width: 0; }
+#structmem-review-desk .conflict-columns blockquote { margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media(max-width:460px) {
+  #structmem-review-desk .conflict-columns { grid-template-columns: 1fr; }
+}
 #structmem-review-desk pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--raised); padding: 8px; border-radius: 6px; }
 @media(max-width:700px) {
   #structmem-review-desk .facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -398,7 +428,7 @@ HTML_UI = r"""<!doctype html>
       graph:()=>request('/graph/overview'),
       memories:()=>request('/memories'),
       sample:key=>request('/review_prepayment/example'+(key==='split'?'':'?case='+encodeURIComponent(key))),
-      review:text=>request('/review_prepayment',{text}),
+      review:(text,evidence)=>request('/review_prepayment',{text,condition_evidence:evidence}),
       post:request
     };
   }
@@ -411,12 +441,15 @@ HTML_UI = r"""<!doctype html>
   };
   const sourceLabels = {
     split: 'Synthetic split-liability sample',
+    partial: 'Synthetic partial contract',
     safe: 'SEC supply agreement · section 7.6',
     guarantee: 'Fujian public procurement · clause excerpt',
     custom: 'User-provided contract text'
   };
   const stateLabels = {transferred:'Entity Split',retained:'Liability Retained',backstopped:'Backstop Stated',agency:'Third-party Collection',insufficient:'Evidence Missing'};
   const statusLabels = {covered:'Coverage stated',none:'No backstop stated',missing:'Unverified',unclear:'Needs clarification'};
+  const criterionStates = {unverified_check_needed:'Evidence needed',reviewer_confirmed:'Reviewer confirmed',
+    reviewer_refuted:'Ruled out',reviewer_conflict:'Conflicting evidence'};
   const fieldLabels = {payment:'Payee',delivery:'Delivery',refund:'Refund',backstop:'Backstop'};
   const statLabels = {mechanisms:'Mechanisms',confusable_edges:'CONFUSABLE_WITH',evolves_edges:'EVOLVES_TO',personal_memories:'Memories',verification_cache:'VerifyCache'};
   const buttons = [...root.querySelectorAll('[data-case]')];
@@ -444,9 +477,13 @@ HTML_UI = r"""<!doctype html>
       const card = create('article', '', splitField ? 'split' : '');
       const heading = create('h3', label, 'fact-caption');
       if (splitField) heading.append(create('span', 'Entity Split'));
-      const value = key === 'backstop' ? statusLabels[fact.state] || fact.value : fact.value;
+      const conflicts = fact.conflicting_quotes || [];
+      const value = conflicts.length ? 'Conflicting clauses' :
+        key === 'backstop' ? statusLabels[fact.state] || fact.value : fact.value;
       card.append(heading, create('p', value || 'Unverified', 'fact-value'));
-      if (fact.quote) {
+      if (conflicts.length) {
+        card.append(...conflicts.map(quote => create('blockquote',quote)));
+      } else if (fact.quote) {
         const quote = create('blockquote', fact.quote);
         if (fact.quote.length <= 138) card.append(quote);
         else {
@@ -472,24 +509,65 @@ HTML_UI = r"""<!doctype html>
     const main = {key:'main', from:review.match.id, label:review.match.edge, to:review.match.mechanism, detail:review.match.check, type:'review'};
     const distinctions = review.confusable_paths.map((item, i) => {
       const [from, label, to] = item.path;
-      return {key:'distinction-'+i, from, label, to, detail:item.separator_question, type:'confuse'};
+      const check = (review.evidence_checks || []).find(row => row.path.join('|')===item.path.join('|'));
+      return {...check,key:'distinction-'+i, from, label, to, detail:item.separator_question, type:'confuse',
+        evidence:check?.evidence_check, confirm_if:check?.confirm_if, prune_if:check?.prune_if};
     });
     const warnings = review.evolution_paths.map((item, i) => {
       const [from, label, to] = item.path;
-      return {key:'warning-'+i, from, label, to, detail:item.trigger, evidence:item.evidence_check, type:'evolve',
+      return {...item,key:'warning-'+i, from, label, to, detail:item.trigger, evidence:item.evidence_check, type:'evolve',
+        confirm_if:item.confirm_if, prune_if:item.prune_if, priority:item.priority,
         next:item.next_checks.map((next, j) => {
           const [source, edge, target] = next.path.slice(-3);
-          return {key:'warning-'+i+'-'+j, from:source, label:edge, to:target, detail:next.trigger, evidence:next.evidence_note, type:'evolve'};
+          return {...next,key:'warning-'+i+'-'+j, from:source, label:edge, to:target, detail:next.trigger,
+            evidence:next.required_artifact || next.evidence_note, type:'evolve', confirm_if:next.confirm_if, prune_if:next.prune_if};
         })};
     });
     return {main, distinctions, warnings};
   }
 
+  function decisionCriteria(check) {
+    if (check.criterion_checks?.length) {
+      const steps = create('ol','','criterion-rows');
+      for (const item of check.criterion_checks) {
+        const criterion = create('li');
+        criterion.append(create('strong',item.label),
+          create('small',criterionStates[item.status]+' · '+item.id),
+          create('p',item.required_artifact),decisionCriteria(item));
+        for (const observation of item.observations)
+          criterion.append(create('small',observation.status==='confirmed'?'Supporting quote':'Opposing quote'),
+            create('blockquote',observation.quote));
+        steps.append(criterion);
+      }
+      return steps;
+    }
+    const conditions = create('dl','','decision-criteria');
+    conditions.append(create('dt','Confirm if'),create('dd',check.confirm_if),
+      create('dt','Prune if'),create('dd',check.prune_if));
+    return conditions;
+  }
+
+  function reviewQuotes(check) {
+    if (check.criterion_checks?.length) return [];
+    if (check.trigger_status==='reviewer_conflict')
+      return Object.entries(check.conflict_quotes || {}).flatMap(([status, quotes]) =>
+        [create('small',status==='confirmed'?'Supporting quotes':'Opposing quotes'),
+          ...quotes.map(quote=>create('blockquote',quote))]);
+    return (check.source_quotes || []).map(quote=>create('blockquote',quote));
+  }
+
   function selectEdge(edge, syncPath = true) {
     selected = edge.key;
     byId('reviewGraph').querySelectorAll('[data-edge]').forEach(mark => mark.setAttribute('aria-pressed', String(mark.dataset.edge === selected)));
-    const parts = [create('strong', [edge.from,edge.label,edge.to].join(' → ')),create('p', edge.detail)];
+    const parts = [create('strong', [edge.from,edge.label,edge.to].join(' → '))];
+    if (edge.detail !== edge.confirm_if) parts.push(create('p',edge.detail));
     if (edge.evidence) parts.push(create('p', edge.evidence));
+    if (edge.trigger_status) parts.push(create('small',criterionStates[edge.trigger_status]));
+    if (edge.acceptance_reason) parts.push(create('p',edge.acceptance_reason));
+    if (edge.confirm_if && edge.prune_if) parts.push(decisionCriteria(edge));
+    if (edge.clue_quotes?.length)
+      parts.push(create('small','Clauses behind this request'),...edge.clue_quotes.map(quote=>create('blockquote',quote)));
+    parts.push(...reviewQuotes(edge));
     byId('edgeEvidence').replaceChildren(...parts);
     if (syncPath) {
       const path = reviewPaths.find(option => option.key !== 'all' && option.edges.includes(edge));
@@ -843,7 +921,39 @@ HTML_UI = r"""<!doctype html>
       card.append(create('h3',entry.title),create('p',entry.text),create('small',label+' · '+entry.source));
       return card;
     }));
-    byId('questionRows').replaceChildren(...review.questions.map(question => create('li',question)));
+    const pathChecks = new Map((review.evidence_checks || review.evolution_paths).map(path => [path.question,path]));
+    byId('questionRows').replaceChildren(...review.questions.map(question => {
+      const path = pathChecks.get(question);
+      if (!path) return create('li',question);
+      const item = create('li','','path-check');
+      const header = create('header');
+      const mechanisms = path.path.filter((_,index) => index % 2 === 0);
+      header.append(create('code',mechanisms.join(' → ')),
+        create('small',path.status==='reviewer_conflict'?'Conflicting evidence':'Trigger to verify'));
+      item.append(header,create('p',path.evidence_check));
+      if (path.criterion_checks?.length) {
+        const details = create('details');
+        details.append(create('summary','Evidence criteria'),decisionCriteria(path));
+        item.append(details);
+      } else if (path.confirm_if && path.prune_if) item.append(decisionCriteria(path));
+      if (path.status==='reviewer_conflict') item.append(...reviewQuotes(path));
+      if (path.clue) {
+        const clue = create('details');
+        clue.append(create('summary','Clue in contract'),
+          ...(path.clue_quotes || [path.clue]).map(quote=>create('blockquote',quote)));
+        if (path.missing_proof) clue.append(create('p',path.missing_proof));
+        item.append(clue);
+      }
+      return item;
+    }));
+    const pruned = review.pruned_evolution_paths || [];
+    byId('prunedPaths').hidden = !pruned.length;
+    byId('prunedPathRows').replaceChildren(...pruned.map(path => {
+      const section = create('section');
+      section.append(create('h3',path.path.filter((_,i)=>i%2===0).join(' → ')),
+        decisionCriteria(path),...reviewQuotes(path));
+      return section;
+    }));
   }
 
   function renderReview(review, sample) {
@@ -860,10 +970,13 @@ HTML_UI = r"""<!doctype html>
     activeNode = graphData.main.to;
     reviewPaths = makeReviewPaths(graphData);
     activePath = 'all';
-    byId('graphSummary').textContent = graphData.warnings.length ? 'Select an edge to inspect the evidence it calls for.' : 'No evolution warnings for this assessment.';
+    const distinction = graphData.distinctions.find(edge=>edge.evidence);
+    byId('graphSummary').textContent = graphData.warnings.length || distinction
+      ? 'Select an edge to inspect the evidence it calls for.' : 'No evolution warnings for this assessment.';
     root.querySelector('.key span:last-child').hidden = !graphData.warnings.length;
     byId('prepaymentResults').hidden = false;
-    selectEdge(graphData.warnings.find(edge => edge.next.length) || graphData.warnings[0] || graphData.distinctions[0] || graphData.main);
+    selectEdge(graphData.warnings.find(edge => edge.priority > 1) || graphData.warnings.find(edge => edge.next.length)
+      || graphData.warnings[0] || distinction || graphData.distinctions[0] || graphData.main);
     renderGraph(true);
     buttons.forEach(button => button.setAttribute('aria-pressed',String(button.dataset.case===sample)));
     byId('prepaymentStatus').textContent = '';
@@ -880,7 +993,7 @@ HTML_UI = r"""<!doctype html>
       const text=sample==='custom' ? contractText.value : await client.sample(sample);
       if(!current()) return;
       contractText.value=text;
-      const review=await client.review(text);
+      const review=await client.review(text,sample==='custom'?parse('contractEvidence'):undefined);
       if(current()) renderReview(review,sample);
     } catch(error) {
       if(current()) {
@@ -926,19 +1039,49 @@ HTML_UI = r"""<!doctype html>
   });
   const value = id => byId(id).value;
   const parse = id => value(id).trim() ? JSON.parse(value(id)) : null;
+  let searchVersion = 0;
+  function renderEvidenceConflicts(conflicts) {
+    const section=byId('evidenceConflicts');
+    section.hidden=!conflicts.length;
+    section.replaceChildren(...conflicts.map(conflict=>{
+      const card=create('article');
+      const columns=create('div','','conflict-columns');
+      for (const [status,label] of [['confirmed','Supports trigger'],['refuted','Refutes trigger']]) {
+        const column=create('section');
+        column.append(create('h3',label));
+        for (const evidence of conflict.observations.filter(item=>item.status===status)) {
+          const criterion=conflict.criteria?.[evidence.criterion_id];
+          if(criterion) column.append(create('small',criterion));
+          column.append(create('blockquote',evidence.quote));
+        }
+        columns.append(column);
+      }
+      card.append(create('h3','Conflicting evidence · '+conflict.mechanism_ids.join(' → ')),
+        create('p',conflict.trigger),columns,create('p',conflict.question));
+      return card;
+    }));
+  }
+
   async function showPost(path, output, payload) {
     const client=api;
+    const search=path==='/search';
+    const version=search ? ++searchVersion : 0;
+    const current=()=>client===api && (!search || version===searchVersion);
+    if(search) renderEvidenceConflicts([]);
     try {
       const result=await client.post(path,payload());
-      if (client!==api) return;
+      if (!current()) return;
       byId(output).textContent=JSON.stringify(result,null,2);
-      if(path==='/search') byId('reviewOut').textContent=result.payment_liability_review?.status || result.route?.reason || result.error || '';
+      if(search) {
+        renderEvidenceConflicts(result.evidence_conflicts || []);
+        byId('reviewOut').textContent=result.payment_liability_review?.status || result.route?.reason || result.error || '';
+      }
       if(path==='/add') {
         const [context,memories]=await Promise.all([client.context(),client.memories()]);
         if(client===api) {renderStatus(...context);groupCards(memories);displayCards(activeNode);}
       }
     } catch(error) {
-      if(client===api) byId(output).textContent=error.message;
+      if(current()) byId(output).textContent=error.message;
     }
   }
   byId('addForm').addEventListener('submit',event => {
@@ -1294,6 +1437,7 @@ HTML_UI = r"""<!doctype html>
     byId('assessmentTitle').textContent='';
     for(const id of ['contractEditor','addForm','searchForm']) byId(id).reset();
     for(const id of ['addOut','searchOut','reviewOut','inspectorCardRows']) byId(id).replaceChildren();
+    renderEvidenceConflicts([]);
     buttons.forEach(button=>{
       button.removeAttribute('aria-pressed');
       button.disabled=false;
@@ -1430,6 +1574,8 @@ def contract_example(path: str) -> bytes | None:
     samples = Path(ROOT) / "data"
     if path == "/review_prepayment/example":
         return (samples / "demo_prepayment_en_split.txt").read_bytes()
+    if path == "/review_prepayment/example?case=partial":
+        return (samples / "demo_prepayment_en_partial.txt").read_bytes()
     if path == "/review_prepayment/example?case=safe":
         return (samples / "real_cases" / "en-sec-miltenyi-bellicum.txt").read_bytes()
     if path == "/review_prepayment/example?case=guarantee":
@@ -1601,8 +1747,11 @@ def make_handler(
                 text = body.get("text") if isinstance(body, dict) else None
                 if not isinstance(text, str) or not text.strip():
                     return self._send(400, b'{"error":"Enter contract text to review."}')
+                evidence = body.get("condition_evidence")
+                if evidence is not None and not isinstance(evidence, dict):
+                    return self._json(400, {"error": "Condition evidence must be a JSON object."})
                 try:
-                    res = english_review(review_prepayment(service.store, text))
+                    res = english_review(review_prepayment(service.store, text, condition_evidence=evidence))
                 except ValueError as exc:
                     return self._send(422, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))

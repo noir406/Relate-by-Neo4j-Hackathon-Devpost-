@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "real-ablation-01-cca-emerson-agency",
+      "family": "agency_authorized",
+      "expected_assessment": "agency",
+      "safe_retraction_case": false,
+      "title": "CCA Industries – Emerson HealthCare Services Outsourcing Agreement (SEC 2014 EX-10.1)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "CCAINDUSTRIESINC_04_14_2014-EX-10.1-OUTSOURCING AGREEMENT.txt",
+        "sec_url": "https://www.sec.gov/Archives/edgar/data/721447/000072144714000011/ex101servicingoutsourcinga.htm",
+        "source_bytes": 31928,
+        "source_sha256": "9620281e798e7635c9b6a3397ca210d00c9f57ca344ae62dc9af356163cddef4",
+        "head_sha256": "ef336e5789c516af13aea4730e3ff1bfe1f10bee3da4ec69b90a9bd5959b4ac5",
+        "masked_sha256": "6a97829d6c6c5a145479bd7e5ffd2c1132b45c9f476a437ad2ad55d7a4fc31a2",
+        "clause_pages": {
+          "preamble": 1,
+          "section_3_04_masked": "3-4",
+          "section_4_02": 4,
+          "section_4_03": "4-5"
+        }
+      },
+      "expected_key_followup": "Verify written collection-agency authorization, ownership of customer proceeds, and post-termination release terms for the 24-month retained monies.",
+      "what_masked_proves": "Section 3.04 explicitly confirms Emerson acts solely as a collection agent on behalf of CCA Industries and all receivables/proceeds remain property of CCA (valid agency, not silent liability transfer), while Section 4.03 still flags a 24-month post-termination retention window.",
+      "files": {
+        "head": "real-ablation-01-cca-emerson-agency.head.txt",
+        "masked": "real-ablation-01-cca-emerson-agency.masked.txt",
+        "full": "real-ablation-01-cca-emerson-agency.full.txt"
+      },
+      "head_chars": 2909,
+      "masked_chars": 499
+    },
+    {
+      "id": "real-ablation-02-pharmagen-silas-cse-payee",
+      "family": "third_party_payee_no_recourse",
+      "expected_assessment": "transferred_or_insufficient_third_party_payee",
+      "safe_retraction_case": false,
+      "title": "Healthcare Distribution Specialists (Pharmagen) – Paul Silas via CSE Endorsement Agreement (SEC 2012 EX-10.1)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "PharmagenInc_20120803_8-KA_EX-10.1_7693204_EX-10.1_Endorsement Agreement.txt",
+        "sec_url": "https://www.sec.gov/Archives/edgar/data/1470915/000147793213001506/pharmagen_10k.htm",
+        "source_bytes": 17886,
+        "source_sha256": "3dab8b717431455fd4ae11ed9b169b2e95336b28702a66c8044d6646771871f1",
+        "head_sha256": "7d271a3e7d859ef4e97d965dbe87c1b482143a14fa6b9abf1f6aa6acfa468911",
+        "masked_sha256": "9a7572a8819b7bda395064b5d3879380404805d60425279d2c5e06d2b831380e",
+        "clause_pages": {
+          "preamble": 1,
+          "section_4": 1,
+          "section_5_consideration": 2,
+          "section_10_termination_masked": 3,
+          "section_28_masked": 6,
+          "signatures_masked": 7
+        }
+      },
+      "expected_key_followup": "Verify whether the payee agency CSE has executed collection/refund authority, controls the payout account, or is contractually bound to refund prepaid installments upon Celebrity default.",
+      "what_masked_proves": "Revealed §10.A only relieves HDS of future payments upon Celebrity breach (zero refund obligation for advances already paid to CSE), §28 excludes third parties, and the Signature Page confirms CSE (the direct payee & invoicer of $50,000) did NOT sign the contract.",
+      "files": {
+        "head": "real-ablation-02-pharmagen-silas-cse-payee.head.txt",
+        "masked": "real-ablation-02-pharmagen-silas-cse-payee.masked.txt",
+        "full": "real-ablation-02-pharmagen-silas-cse-payee.full.txt"
+      },
+      "head_chars": 2216,
+      "masked_chars": 2225
+    },
+    {
+      "id": "real-ablation-03-idreamsky-dazzle-platform-agency",
+      "family": "agency_platform_settlement",
+      "expected_assessment": "agency",
+      "safe_retraction_case": false,
+      "title": "Dazzle Interactive – Shenzhen iDreamSky Mobile Game Cooperation Agreement (SEC 2014 EX-10.39)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "IDREAMSKYTECHNOLOGYLTD_07_03_2014-EX-10.39-Cooperation Agreement on Mobile Game Business.txt",
+        "sec_url": "https://doi.org/10.5281/zenodo.4595826",
+        "source_bytes": 76425,
+        "source_sha256": "53a7275c87ec37beef87fc5843892940fd6feaad0c8ee79773ce8530328019ba",
+        "head_sha256": "a4dfc559c530ac94985091531d50eddc61259e741f9d6cc247abc1744713da1d",
+        "masked_sha256": "4f46a3283ff886abefeefe8080af3bad7bee062ae9d60c4b876306143c744ccb",
+        "clause_pages": {
+          "header": 1,
+          "section_5_11": 10,
+          "section_7_4_1_3": 13,
+          "section_5_7_masked": 10,
+          "section_7_14_masked": 16
+        }
+      },
+      "expected_key_followup": "Verify who executes customer refunds when Party A collects fees on behalf of Party B (via China Telecom fee collection agent) and which settlement account funds refunds.",
+      "what_masked_proves": "Revealed §5.7 and §7.14 establish the exact refund routing: Party B resolves complaints and bears fee exemption/deduction, while Party A executes the refund to users and deducts the amount from Party B's settled information service fee.",
+      "files": {
+        "head": "real-ablation-03-idreamsky-dazzle-platform-agency.head.txt",
+        "masked": "real-ablation-03-idreamsky-dazzle-platform-agency.masked.txt",
+        "full": "real-ablation-03-idreamsky-dazzle-platform-agency.full.txt"
+      },
+      "head_chars": 1084,
+      "masked_chars": 808
+    },
+    {
+      "id": "real-ablation-04-miltenyi-bellicum-affiliate-payee",
+      "family": "affiliate_payee_resolved_to_parent_refund",
+      "expected_assessment": "retained_or_affiliate_collection",
+      "safe_retraction_case": false,
+      "title": "Miltenyi Biotec – Bellicum Pharmaceuticals Supply Agreement §8.5(b) vs §7.6 (SEC 2019 EX-10.1)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "BELLICUMPHARMACEUTICALS,INC_05_07_2019-EX-10.1-Supply Agreement.txt",
+        "sec_url": "https://www.sec.gov/Archives/edgar/data/1358403/000135840319000058/exhibit101-supplyagreement.htm",
+        "source_bytes": 188693,
+        "source_sha256": "bc45f0f30bd60138b5bc89c935b96f23707000482795a0939524c54517daca38",
+        "head_sha256": "6438fc73e508f28239e98ff09f2dfb28e7f2007a7162e87ef0bb5c883f3f15a9",
+        "masked_sha256": "38c14aa1f51d5277ee5cb77728b553741228dd3e48cc8d05dea9a51778ab7d74",
+        "clause_pages": {
+          "preamble": 1,
+          "section_7_6_masked": "article_7",
+          "section_8_1_masked": "article_8",
+          "section_8_5_b": "article_8"
+        }
+      },
+      "expected_key_followup": "Verify which entity (Miltenyi GmbH vs local collecting Affiliate under §8.5(b)) bears the enforceable refund/replacement duty and whether the upfront fee is refundable.",
+      "what_masked_proves": "Revealed §7.6 binds Miltenyi GmbH directly to refund or replace properly rejected paid shipments, while §8.1 explicitly makes the €2,000,000 Upfront Fee non-refundable — separating product-shipment refund rights from non-refundable upfront fees.",
+      "files": {
+        "head": "real-ablation-04-miltenyi-bellicum-affiliate-payee.head.txt",
+        "masked": "real-ablation-04-miltenyi-bellicum-affiliate-payee.masked.txt",
+        "full": "real-ablation-04-miltenyi-bellicum-affiliate-payee.full.txt"
+      },
+      "head_chars": 1832,
+      "masked_chars": 2400
+    },
+    {
+      "id": "real-ablation-05-azul-atr-blank-lc-negative",
+      "family": "blank_guarantee_template_negative",
+      "expected_assessment": "not_backstopped_blank_template_and_reversed_beneficiary",
+      "safe_retraction_case": false,
+      "title": "Azul Linhas Aéreas – ATR Global Maintenance Agreement + Exhibit 13 Blank Standby L/C Form (SEC 2017 EX-10.3)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "AzulSa_20170303_F-1A_EX-10.3_9943903_EX-10.3_Maintenance Agreement1.txt",
+        "sec_url": "https://doi.org/10.5281/zenodo.4595826",
+        "source_bytes": 233309,
+        "source_sha256": "ae387a12fe0b3198004076f49e1991600b5993c656a4de3866786d3f7ec2a1df",
+        "head_sha256": "bad4000c1a72070ec1902a8a7aa6c22cb78bf81aaea8dfeaecb58e020d9fbde0",
+        "masked_sha256": "e3497ac24f9b9fbfc149c3aaff3bc90e759e6d006d715a1bedb47077fbae16d4",
+        "clause_pages": {
+          "cover": 1,
+          "clause_13_1_to_13_2": 26,
+          "clause_13_5_masked": 27,
+          "exhibit_13_blank_form": "93-94"
+        }
+      },
+      "expected_key_followup": "Verify whether Exhibit 13 is an actually issued guarantee (not a blank 'USD XXXX' template) and confirm beneficiary direction — here the Standby L/C is issued IN FAVOR OF the Repairer (ATR), NOT protecting the Buyer's deposit.",
+      "what_masked_proves": "Double negative trap: Exhibit 13 is an unexecuted form with '[AZUL NAME]' / 'USD XXXX' placeholders AND runs in favor of the vendor (ATR), so any flat keyword matcher treating 'irrevocable and confirmed StandBy Letter of Credit' as buyer prepayment backstop commits a severe false negative.",
+      "files": {
+        "head": "real-ablation-05-azul-atr-blank-lc-negative.head.txt",
+        "masked": "real-ablation-05-azul-atr-blank-lc-negative.masked.txt",
+        "full": "real-ablation-05-azul-atr-blank-lc-negative.full.txt"
+      },
+      "head_chars": 3184,
+      "masked_chars": 405
+    },
+    {
+      "id": "real-ablation-06-el-banco-flag-bank-escrow",
+      "family": "escrow_agent_refund_backstop",
+      "expected_assessment": "agency_or_escrow_backstopped",
+      "safe_retraction_case": true,
+      "title": "El Banco Financial Corp – Flag Bank Escrow Agency Agreement (SEC 2006 EX-10.16)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "BANUESTRAFINANCIALCORP_09_08_2006-EX-10.16-AGENCY AGREEMENT.txt",
+        "sec_url": "https://doi.org/10.5281/zenodo.4595826",
+        "source_bytes": 45214,
+        "source_sha256": "8a409e55f61a647c258e02748912d68112b3a13fce72f17a060135157c73cd9c",
+        "head_sha256": "df0398fad5f063bbf69f6462036135758bba5393a1418fe64536dcfa30827544",
+        "masked_sha256": "17f6178bd7205c05c007dfe70d076a8e37bc64340119da858d942ee841532e31",
+        "clause_pages": {
+          "preamble": 1,
+          "escrow_procedure": "section_4",
+          "minimum_refund_masked": "section_2",
+          "escrow_covenant_masked": "section_5h"
+        }
+      },
+      "expected_key_followup": "Verify escrow bank identity, deposit deadline, and mandatory refund trigger if the minimum closing condition fails.",
+      "what_masked_proves": "Revealed Section 2 and 5(h) bind the Company to cause Flag Bank (Escrow Agent) to refund 100% of subscriber funds if the 1,875,000-share minimum is not met by June 30, 2007.",
+      "files": {
+        "head": "real-ablation-06-el-banco-flag-bank-escrow.head.txt",
+        "masked": "real-ablation-06-el-banco-flag-bank-escrow.masked.txt",
+        "full": "real-ablation-06-el-banco-flag-bank-escrow.full.txt"
+      },
+      "head_chars": 742,
+      "masked_chars": 812
+    },
+    {
+      "id": "real-ablation-07-profound-philips-safe-retained",
+      "family": "safe_retained_control",
+      "expected_assessment": "retained",
+      "safe_retraction_case": true,
+      "title": "Profound Medical – Philips Medical Systems Supply Agreement (SEC 2019 EX-4.5)",
+      "provenance": {
+        "cuad_doi": "https://doi.org/10.5281/zenodo.4595826",
+        "cuad_file": "PROFOUNDMEDICALCORP_08_29_2019-EX-4.5-SUPPLY AGREEMENT.txt",
+        "sec_url": "https://www.sec.gov/Archives/edgar/data/1628808/000114420419042570/tv526458_ex4-5.htm",
+        "source_bytes": 66443,
+        "source_sha256": "68f39c0d1757881605a0c52e260b86aa0d23de970694a6397cf6654e0881405e",
+        "head_sha256": "47986c2bd8770a26c022f498e57d98101958ef9cfc9ccff940bd337782025a8a",
+        "masked_sha256": "314a116924df5b4aaaec785c252a692c6e8a9ebf753624fd1c131ed7e6ab7796",
+        "clause_pages": {
+          "preamble": 1,
+          "clause_5_3": 9,
+          "clause_6_4": 10,
+          "clause_7_5_to_7_6_masked": "10-11"
+        }
+      },
+      "expected_key_followup": "Safe retained control: payment, manufacturing/delivery, and full refund all rest on Philips Medical Systems Nederland B.V. — graph should RETRACT third-party split/shell follow-ups (only routine refund timeline/amount checks).",
+      "what_masked_proves": "Revealed §7.5(iv) and §7.6 confirm full refund and return shipping costs rest directly on Philips — the exact same entity receiving payment under §6.4 and manufacturing under §5.3.",
+      "files": {
+        "head": "real-ablation-07-profound-philips-safe-retained.head.txt",
+        "masked": "real-ablation-07-profound-philips-safe-retained.masked.txt",
+        "full": "real-ablation-07-profound-philips-safe-retained.full.txt"
+      },
+      "head_chars": 1331,
+      "masked_chars": 1102
+    }
+  ]
+}

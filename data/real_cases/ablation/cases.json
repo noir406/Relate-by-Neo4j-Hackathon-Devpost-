@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "purpose": "3-arm retrieval ablation (pure_flat TF-IDF vs flat+rules vs Relate directed graph) on 7 signed SEC EDGAR contracts (CUAD v1, CC BY 4.0) + 1 existing SEC safe control + 2 synthetic counterfactual excerpts.",
+  "provenance_note": "All public SEC texts come verbatim from CUAD v1 (DOI 10.5281/zenodo.4595826, CC BY 4.0) with full source SHA-256 recorded in provenance.json.",
+  "cases": [
+    {
+      "id": "sec-01-cca-emerson-head",
+      "split": "public_sec_dev",
+      "input": "real-ablation-01-cca-emerson-agency.head.txt",
+      "required_actions": {
+        "verify_release_of_retained_funds": "Contractor"
+      },
+      "forbidden_actions": {
+        "verify_escrow_refund_conditions": ""
+      },
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "sec-02-pharmagen-cse-head",
+      "split": "public_sec_dev",
+      "input": "real-ablation-02-pharmagen-silas-cse-payee.head.txt",
+      "required_actions": {
+        "verify_collection_authority": "CSE",
+        "identify_refund_obligor": "CSE"
+      },
+      "forbidden_actions": {
+        "verify_escrow_refund_conditions": ""
+      },
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "sec-03-idreamsky-dazzle-head",
+      "split": "public_sec_dev",
+      "input": "real-ablation-03-idreamsky-dazzle-platform-agency.head.txt",
+      "required_actions": {
+        "verify_collection_authority": "Party A"
+      },
+      "forbidden_actions": {
+        "verify_escrow_refund_conditions": ""
+      },
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "sec-04-miltenyi-affiliate-head",
+      "split": "public_sec_dev",
+      "input": "real-ablation-04-miltenyi-bellicum-affiliate-payee.head.txt",
+      "required_actions": {
+        "verify_collection_authority": "Miltenyi or its affiliate"
+      },
+      "forbidden_actions": {
+        "verify_escrow_refund_conditions": ""
+      },
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "sec-05-azul-blank-lc-head",
+      "split": "public_sec_dev",
+      "input": "real-ablation-05-azul-atr-blank-lc-negative.head.txt",
+      "required_actions": {
+        "verify_issued_security": ""
+      },
+      "forbidden_checks": [
+        "condition:nominal_counterparty_controls_nothing"
+      ],
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "sec-06-el-banco-escrow-head",
+      "split": "public_sec_dev",
+      "input": "real-ablation-06-el-banco-flag-bank-escrow.head.txt",
+      "required_actions": {
+        "verify_escrow_refund_conditions": "Flag Bank"
+      },
+      "forbidden_checks": [
+        "condition:nominal_counterparty_controls_nothing"
+      ],
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "sec-07-profound-philips-full-safe",
+      "split": "public_sec_safe_control",
+      "input": "real-ablation-07-profound-philips-safe-retained.full.txt",
+      "forbidden_checks": [
+        "condition:nominal_counterparty_controls_nothing",
+        "condition:current_receipts_pay_old_obligations"
+      ],
+      "forbidden_actions": {
+        "verify_collection_authority": "",
+        "verify_escrow_refund_conditions": ""
+      },
+      "expected_assessment": "retained"
+    },
+    {
+      "id": "sec-08-miltenyi-bellicum-safe-control",
+      "split": "public_sec_safe_control",
+      "input": "../en-sec-miltenyi-bellicum.txt",
+      "forbidden_checks": [
+        "condition:nominal_counterparty_controls_nothing",
+        "condition:current_receipts_pay_old_obligations"
+      ],
+      "forbidden_actions": {
+        "verify_collection_authority": "",
+        "verify_escrow_refund_conditions": ""
+      },
+      "expected_assessment": "retained"
+    },
+    {
+      "id": "synth-09-partial-pooling-ledger",
+      "split": "synthetic_counterfactual",
+      "input": "../../demo_prepayment_en_partial.txt",
+      "required_checks": [
+        "condition:current_receipts_pay_old_obligations",
+        "condition:nominal_counterparty_controls_nothing"
+      ],
+      "expected_assessment": "insufficient"
+    },
+    {
+      "id": "synth-10-entity-split",
+      "split": "synthetic_counterfactual",
+      "input": "../../demo_prepayment_en_split.txt",
+      "required_checks": [
+        "condition:nominal_counterparty_controls_nothing",
+        "condition:current_receipts_pay_old_obligations"
+      ],
+      "expected_assessment": "transferred"
+    }
+  ]
+}
