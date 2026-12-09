@@ -195,11 +195,42 @@ def _normalize_llm_streams(text: str, raw_streams: list[dict[str, Any]] | None) 
     return out
 
 
+def _classify_stream(stream: dict[str, Any], top_assessment: str) -> tuple[str, str, str]:
+    """Return (stream_assessment, target_mechanism, graph_relation) for a single PaymentStream."""
+    findings = set(stream.get("findings") or ())
+    kind = stream.get("stream_kind") or ""
+    if "reversed_security_beneficiary" in findings:
+        return ("reversed_security_beneficiary", "B46", "reversed_security_beneficiary")
+    if "blank_security_template" in findings:
+        return ("blank_security_template", "B46", "blank_security_template")
+    if "split_refund_executor_and_bearer" in findings:
+        return ("split_refund_chain", "B17b", "split_refund_chain")
+    if "non_refundable_exposure" in findings or stream.get("refundable") == "non_refundable":
+        return ("non_refundable_exposure", "B37a", "non_refundable_exposure")
+    if "conditional_deposit_return" in findings or kind == "security_deposit":
+        return ("conditional_deposit_return", "B37a", "conditional_deposit_return")
+    payee = _norm(stream.get("payment_recipient", ""))
+    obligor = _norm(stream.get("refund_obligor", ""))
+    if payee and obligor and payee == obligor:
+        return ("retained", "B37a", "rebuts_split")
+    if top_assessment == "retained" and kind in ("goods_or_service_payment", "goods_payment"):
+        return ("retained", "B37a", "rebuts_split")
+    if top_assessment == "agency" or kind == "collection_agent":
+        return ("agency", "B37a", "collection_boundary")
+    if top_assessment == "transferred":
+        return ("transferred", "B37a", "supports_split")
+    if top_assessment == "backstopped" or kind in ("escrow_deposit", "security_instrument", "letter_of_credit"):
+        return ("backstopped", "B46", "mitigates_split")
+    return ("insufficient", "B37a", "needs_evidence")
+
+
 def extract_payment_streams(
     text: str,
     facts: dict[str, Any],
     aliases: dict[str, str],
     llm_streams: list[dict[str, Any]] | None = None,
+    *,
+    top_assessment: str = "insufficient",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Extract distinct payment/security streams and structural warnings grounded verbatim in text."""
     clauses = _split_clauses(text)
@@ -437,5 +468,11 @@ def extract_payment_streams(
             ),
             "quotes": dep_quotes,
         })
+
+    for stream in streams:
+        s_assess, target_mech, relation = _classify_stream(stream, top_assessment)
+        stream["stream_assessment"] = s_assess
+        stream["target_mechanism"] = target_mech
+        stream["graph_relation"] = relation
 
     return streams, warnings

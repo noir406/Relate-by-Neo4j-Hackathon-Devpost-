@@ -56,6 +56,9 @@ def english_review(result: dict) -> dict:
                       if row.get("question")] + [
                           EN_QUESTIONS[k] for k, fact in result["facts"].items()
                           if fact["state"] in ("missing", "unclear")
+                      ] + [
+                          f"[{' → '.join(w['path'][::2])}] {w['question']}"
+                          for w in result.get("structural_warnings", [])
                       ] + [check],
     }
 
@@ -135,6 +138,12 @@ def main() -> None:
         if not row.get("criterion_checks"):
             for quote in row.get("source_quotes", []):
                 print(f"      {'Quote' if english else '原文'} | {quote}")
+    stream_links = result.get("stream_graph", {}).get("mechanism_links", [])
+    if len(stream_links) >= 2 or result.get("structural_warnings"):
+        print(f"\n{'Relate PaymentStream subgraph' if english else 'Relate 资金流子图'}")
+        for link in stream_links:
+            tag = f" ({link['finding']})" if link.get("finding") else ""
+            print(f"  {link['stream_id']} [{link['label']}] -[{link['relation']}]-> {link['mechanism_id']}{tag}")
     for question in result["questions"]:
         print(f"{'Check' if english else '待核对'}  {question}")
 

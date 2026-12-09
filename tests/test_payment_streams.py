@@ -132,6 +132,62 @@ class PaymentStreamsAndAblationTests(unittest.TestCase):
             report["summary"]["flat"]["trigger_checks_total"],
         )
 
+    def test_relate_payment_stream_subgraph_persists_across_reopen_and_isolates_users(self):
+        miltenyi_text = (ABLATION_DIR / "real-ablation-04-miltenyi-bellicum-affiliate-payee.full.txt").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = str(Path(folder) / "streams.rl")
+            svc_a = StructMemService(db_path, user_id="user_a", mechanism_pack="project-decisions")
+            try:
+                res = review_prepayment(svc_a.store, miltenyi_text)
+                review_id = res["stream_graph"]["review_id"]
+                self.assertEqual(res["stream_graph"]["stream_count"], 2)
+                relations = {link["relation"] for link in res["stream_graph"]["mechanism_links"]}
+                self.assertEqual(relations, {"rebuts_split", "non_refundable_exposure"})
+                # Re-running the same contract must be idempotent (no duplicate PaymentStream nodes).
+                review_prepayment(svc_a.store, miltenyi_text)
+                count_rows = svc_a.store._rows(
+                    "MATCH (s:PaymentStream {review_id: $rid, user_id: $uid}) RETURN count(s) AS c",
+                    {"rid": review_id, "uid": "user_a"},
+                )
+                self.assertEqual(count_rows[0]["c"], 2)
+            finally:
+                svc_a.close()
+
+            # Reopen on disk as same user -> subgraph persists via Cypher.
+            svc_a2 = StructMemService(db_path, user_id="user_a", mechanism_pack="project-decisions")
+            try:
+                reloaded = svc_a2.store.query_contract_stream_graph(review_id)
+                self.assertEqual(reloaded["stream_count"], 2)
+                self.assertEqual({n["kind"] for n in reloaded["nodes"]}, {"ContractReview", "PaymentStream", "Mechanism"})
+                self.assertTrue(len(reloaded["neighbor_edges"]) >= 2)
+            finally:
+                svc_a2.close()
+
+            # Reopen on disk as another user -> strictly isolated.
+            svc_b = StructMemService(db_path, user_id="user_b", mechanism_pack="project-decisions")
+            try:
+                isolated = svc_b.store.query_contract_stream_graph(review_id)
+                self.assertEqual(isolated["stream_count"], 0)
+                self.assertEqual(isolated["nodes"], [])
+            finally:
+                svc_b.close()
+
+    def test_relate_subgraph_routes_distinct_streams_to_distinct_mechanisms(self):
+        service = StructMemService(mechanism_pack="project-decisions")
+        self.addCleanup(service.close)
+
+        azul_text = (ABLATION_DIR / "real-ablation-05-azul-atr-blank-lc-negative.full.txt").read_text(encoding="utf-8")
+        azul = review_prepayment(service.store, azul_text)
+        azul_links = {(l["relation"], l["mechanism_id"]) for l in azul["stream_graph"]["mechanism_links"]}
+        self.assertIn(("reversed_security_beneficiary", "B46"), azul_links)
+        self.assertIn(("conditional_deposit_return", "B37a"), azul_links)
+
+        idreamsky_text = (ABLATION_DIR / "real-ablation-03-idreamsky-dazzle-platform-agency.full.txt").read_text(encoding="utf-8")
+        idreamsky = review_prepayment(service.store, idreamsky_text)
+        idreamsky_links = {(l["relation"], l["mechanism_id"]) for l in idreamsky["stream_graph"]["mechanism_links"]}
+        self.assertIn(("split_refund_chain", "B17b"), idreamsky_links)
+        self.assertIn(("needs_evidence", "B37a"), idreamsky_links)
+
 
 if __name__ == "__main__":
     unittest.main()

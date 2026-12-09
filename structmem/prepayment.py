@@ -15,6 +15,7 @@ three normalization steps run before extraction:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -746,8 +747,12 @@ def review_prepayment(
         if agent:
             facts["payment"] = {"state": "agent", "value": agent["party"], "quote": agent["source_quotes"][0],
                                 "sources": ["pattern"]}
-    payment_streams, structural_warnings = extract_payment_streams(text, facts, aliases, llm_streams)
     kind = _classify(facts)
+    payment_streams, structural_warnings = extract_payment_streams(
+        text, facts, aliases, llm_streams, top_assessment=kind,
+    )
+    review_id = "rev-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    stream_graph = store.record_contract_streams(review_id, kind, payment_streams, structural_warnings)
     _install_boundaries(store)
     rows = store._rows(
         """
@@ -862,6 +867,7 @@ def review_prepayment(
         "payment_arrangements": arrangements,
         "payment_streams": payment_streams,
         "structural_warnings": structural_warnings,
+        "stream_graph": stream_graph,
         "assessment": kind,
         "match": {**primary, "source": "synthetic"},
         "counterexamples": [{**row, "source": "synthetic"} for row in counterexamples],

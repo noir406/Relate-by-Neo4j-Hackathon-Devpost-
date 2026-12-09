@@ -576,3 +576,229 @@ class RelateMemoryStore:
             },
         )
         self.db.commit()
+
+    def record_contract_streams(
+        self,
+        review_id: str,
+        assessment: str,
+        streams: list[dict[str, Any]],
+        warnings: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Persist a multi-stream ContractReview -> PaymentStream -> Mechanism subgraph in Relate."""
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        known = {row["id"] for row in self._rows("MATCH (m:Mechanism) RETURN m.id AS id")}
+        default_mech = "B37a" if "B37a" in known else ""
+
+        self.db.autocommit = False
+        try:
+            self.db.execute(
+                """
+                MATCH (c:ContractReview {id: $rid, user_id: $uid})-[:HAS_STREAM]->(s:PaymentStream)
+                DETACH DELETE s
+                """,
+                {"rid": review_id, "uid": self.user_id},
+            )
+            self.db.execute(
+                """
+                MATCH (c:ContractReview {id: $rid, user_id: $uid})
+                DETACH DELETE c
+                """,
+                {"rid": review_id, "uid": self.user_id},
+            )
+            self.db.execute(
+                """
+                CREATE (:ContractReview {
+                    id: $rid,
+                    user_id: $uid,
+                    assessment: $assessment,
+                    stream_count: $stream_count,
+                    warning_count: $warning_count,
+                    updated_at: $now
+                })
+                """,
+                {
+                    "rid": review_id,
+                    "uid": self.user_id,
+                    "assessment": assessment,
+                    "stream_count": len(streams),
+                    "warning_count": len(warnings),
+                    "now": now,
+                },
+            )
+            for idx, stream in enumerate(streams, 1):
+                sid = f"{review_id}:S{idx}"
+                target = stream.get("target_mechanism", "")
+                if target not in known:
+                    target = default_mech
+                finding = ",".join(stream.get("findings") or [])
+                relation = stream.get("graph_relation") or "needs_evidence"
+                quote = (stream.get("quotes") or [""])[0]
+                self.db.execute(
+                    """
+                    MATCH (c:ContractReview {id: $rid, user_id: $uid})
+                    CREATE (s:PaymentStream {
+                        id: $sid,
+                        user_id: $uid,
+                        review_id: $rid,
+                        ordinal: $ordinal,
+                        label: $label,
+                        stream_kind: $stream_kind,
+                        payment_recipient: $payment_recipient,
+                        refund_obligor: $refund_obligor,
+                        refund_executor: $refund_executor,
+                        refundable: $refundable,
+                        security_beneficiary: $security_beneficiary,
+                        beneficiary_side: $beneficiary_side,
+                        is_template: $is_template,
+                        stream_assessment: $stream_assessment,
+                        finding: $finding,
+                        quote: $quote
+                    })
+                    CREATE (c)-[:HAS_STREAM {ordinal: $ordinal}]->(s)
+                    """,
+                    {
+                        "rid": review_id,
+                        "uid": self.user_id,
+                        "sid": sid,
+                        "ordinal": idx,
+                        "label": stream.get("label", ""),
+                        "stream_kind": stream.get("stream_kind", ""),
+                        "payment_recipient": stream.get("payment_recipient", ""),
+                        "refund_obligor": stream.get("refund_obligor", ""),
+                        "refund_executor": stream.get("refund_executor", ""),
+                        "refundable": stream.get("refundable", "unspecified"),
+                        "security_beneficiary": stream.get("security_beneficiary", ""),
+                        "beneficiary_side": stream.get("beneficiary_side", "unknown"),
+                        "is_template": bool(stream.get("is_template", False)),
+                        "stream_assessment": stream.get("stream_assessment", "insufficient"),
+                        "finding": finding,
+                        "quote": quote,
+                    },
+                )
+                if target:
+                    self.db.execute(
+                        """
+                        MATCH (s:PaymentStream {id: $sid, user_id: $uid}), (m:Mechanism {id: $mid})
+                        CREATE (s)-[:MAPS_TO_MECHANISM {relation: $relation, finding: $finding}]->(m)
+                        """,
+                        {
+                            "sid": sid,
+                            "uid": self.user_id,
+                            "mid": target,
+                            "relation": relation,
+                            "finding": finding,
+                        },
+                    )
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        finally:
+            self.db.autocommit = True
+
+        return self.query_contract_stream_graph(review_id)
+
+    def query_contract_stream_graph(self, review_id: str) -> dict[str, Any]:
+        """Read back the persisted ContractReview -> PaymentStream -> Mechanism subgraph via Cypher."""
+        header_rows = self._rows(
+            """
+            MATCH (c:ContractReview {id: $rid, user_id: $uid})
+            RETURN c.id AS id, c.assessment AS assessment,
+                   c.stream_count AS stream_count, c.warning_count AS warning_count
+            """,
+            {"rid": review_id, "uid": self.user_id},
+        )
+        if not header_rows:
+            return {
+                "review_id": review_id,
+                "user_id": self.user_id,
+                "assessment": "",
+                "stream_count": 0,
+                "nodes": [],
+                "edges": [],
+                "mechanism_links": [],
+                "neighbor_edges": [],
+            }
+        header = header_rows[0]
+        stream_rows = self._rows(
+            """
+            MATCH (c:ContractReview {id: $rid, user_id: $uid})-[hs:HAS_STREAM]->(s:PaymentStream)
+            OPTIONAL MATCH (s)-[r:MAPS_TO_MECHANISM]->(m:Mechanism)
+            RETURN s.id AS stream_id, hs.ordinal AS ordinal, s.label AS label,
+                   s.stream_kind AS stream_kind, s.refundable AS refundable,
+                   s.refund_obligor AS refund_obligor, s.refund_executor AS refund_executor,
+                   s.beneficiary_side AS beneficiary_side, s.is_template AS is_template,
+                   s.stream_assessment AS stream_assessment, s.quote AS quote,
+                   r.relation AS relation, r.finding AS finding,
+                   m.id AS mechanism_id, m.name AS mechanism_name
+            ORDER BY hs.ordinal
+            """,
+            {"rid": review_id, "uid": self.user_id},
+        )
+        neighbor_rows = self._rows(
+            """
+            MATCH (c:ContractReview {id: $rid, user_id: $uid})-[:HAS_STREAM]->(:PaymentStream)-[:MAPS_TO_MECHANISM]->(m:Mechanism)-[e]->(n:Mechanism)
+            WHERE type(e) IN ['CONFUSABLE_WITH', 'EVOLVES_TO']
+            RETURN DISTINCT m.id AS from_id, type(e) AS edge_type, n.id AS to_id, n.name AS to_name
+            ORDER BY m.id, edge_type, n.id
+            """,
+            {"rid": review_id, "uid": self.user_id},
+        )
+        nodes: list[dict[str, Any]] = [
+            {"id": header["id"], "kind": "ContractReview", "assessment": header["assessment"]}
+        ]
+        edges: list[dict[str, Any]] = []
+        seen_mechs: set[str] = set()
+        links: list[dict[str, Any]] = []
+        for row in stream_rows:
+            nodes.append({
+                "id": row["stream_id"],
+                "kind": "PaymentStream",
+                "ordinal": row["ordinal"],
+                "label": row["label"],
+                "stream_kind": row["stream_kind"],
+                "stream_assessment": row["stream_assessment"],
+                "refundable": row["refundable"],
+                "refund_obligor": row["refund_obligor"],
+                "refund_executor": row["refund_executor"],
+                "beneficiary_side": row["beneficiary_side"],
+                "is_template": bool(row["is_template"]),
+                "quote": row["quote"],
+            })
+            edges.append({
+                "from": header["id"],
+                "to": row["stream_id"],
+                "label": "HAS_STREAM",
+                "ordinal": row["ordinal"],
+            })
+            mid = row.get("mechanism_id")
+            if mid:
+                if mid not in seen_mechs:
+                    seen_mechs.add(mid)
+                    nodes.append({"id": mid, "kind": "Mechanism", "name": row.get("mechanism_name") or mid})
+                edges.append({
+                    "from": row["stream_id"],
+                    "to": mid,
+                    "label": "MAPS_TO_MECHANISM",
+                    "relation": row.get("relation") or "",
+                    "finding": row.get("finding") or "",
+                })
+                links.append({
+                    "stream_id": row["stream_id"],
+                    "label": row["label"],
+                    "stream_assessment": row["stream_assessment"],
+                    "relation": row.get("relation") or "",
+                    "finding": row.get("finding") or "",
+                    "mechanism_id": mid,
+                    "path": [header["id"], "HAS_STREAM", row["stream_id"], "MAPS_TO_MECHANISM", mid],
+                })
+        return {
+            "review_id": header["id"],
+            "user_id": self.user_id,
+            "assessment": header["assessment"],
+            "stream_count": len(stream_rows),
+            "nodes": nodes,
+            "edges": edges,
+            "mechanism_links": links,
+            "neighbor_edges": neighbor_rows,
+        }

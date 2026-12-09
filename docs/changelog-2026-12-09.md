@@ -37,3 +37,8 @@ Baseline: `9a9ff94` (`Fix prepayment and B75 input edge cases`)
   - `graph` (Relate): `3/4` checks, `7/7` actions, `6/6` & `4/4` negative controls clean, `6` unverified triggers (prunes unreachable off-graph trigger, provides directed path provenance and 2-hop gating; beats `pure_flat` `5–0` on actions and `2–0` on checks; `10/10` exact assessments in LLM mode)
 - `python -X utf8 -B demo_project_pack.py` & `demo_dlc_swap.py` & `eval_dlc_analogy.py --offline-only --vector-tfidf`: all PASS (`19/20` Top-2, `2/2` out-of-graph abstention)
 - Privacy scan across tracked files: `0` API keys, `0` local paths, `0` personal emails/phones.
+
+### 5. First-Class `ContractReview -> PaymentStream -> Mechanism` Subgraphs in Relate (`structmem/store.py`, `structmem/streams.py`, `structmem/prepayment.py`, `review_contract.py`)
+- Promoted `payment_streams[]` from side-channel warnings into persisted Neo4j Relate graph nodes and typed edges: `(:ContractReview)-[:HAS_STREAM]->(:PaymentStream)-[:MAPS_TO_MECHANISM {relation, finding}]->(:Mechanism)`.
+- Added deterministic per-stream `stream_assessment`, `target_mechanism` (`B37a` / `B46` / `B17b`), and `graph_relation`, idempotent transactional upserts (`record_contract_streams`), Cypher subgraph round-trip query (`query_contract_stream_graph`), and CLI subgraph rendering (`review_contract.py`).
+- Added `.rl` reopen persistence, idempotency, `user_id` isolation, and multi-mechanism routing tests (`Azul` -> `B46` + `B37a`; `iDreamSky` -> `B17b` + `B37a`; `Miltenyi` -> `rebuts_split` + `non_refundable_exposure`): **66 / 66 OK** (`11.44s`), zero regressions across `eval_real_cases.py`, `eval_contract_review.py`, `eval_flat_baseline.py`, `eval_graph_ablation.py`, and `demo_project_pack.py`.
