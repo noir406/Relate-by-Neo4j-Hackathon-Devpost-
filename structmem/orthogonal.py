@@ -28,6 +28,7 @@ from typing import Any
 
 import relate
 
+from structmem.entity_graph import extract_entity_relations
 from structmem.evolution import (
     CONFIRMED,
     PENDING,
@@ -361,6 +362,151 @@ class StateFlowWorkbench:
         self._state = self._normalize_state(state)
         return self.snapshot()
 
+    def load_from_contract_review(self, review: dict[str, Any], contract_text: str = "") -> dict[str, Any]:
+        """Convert a contract review result (`review_prepayment`) directly into a live Axis X `flow.rl` graph."""
+        facts = review.get("facts") or {}
+        streams_in = review.get("payment_streams") or []
+        assessment = str(review.get("assessment") or "insufficient")
+        match_title = str((review.get("match") or {}).get("title") or assessment)
+
+        nodes: list[dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
+        entity_id_by_name: dict[str, str] = {}
+
+        def _ensure_entity(raw_name: str, default_anchor: str = "B37a") -> str:
+            label = str(raw_name or "").strip()
+            if not label:
+                return ""
+            key = label.casefold()
+            if key in entity_id_by_name:
+                return entity_id_by_name[key]
+            # Build readable compact node ID (<= 22 chars)
+            tokens = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]{1,6}", label)
+            base = "_".join(tokens[:3])[:22] or f"E{len(entity_id_by_name) + 1}"
+            eid = _clean_id(base, f"E{len(entity_id_by_name) + 1}")
+            existing = {n["id"] for n in nodes}
+            suffix = 2
+            while eid in existing:
+                eid = f"{base[:18]}_{suffix}"
+                suffix += 1
+            entity_id_by_name[key] = eid
+            nodes.append({
+                "id": eid,
+                "label": label,
+                "kind": "Entity",
+                "anchor_mechanism": default_anchor,
+            })
+            return eid
+
+        buyer_id = _ensure_entity("Buyer / Payer", "B37a")
+        payee_fact = (facts.get("payment") or {}).get("value", "")
+        refund_fact = (facts.get("refund") or {}).get("value", "")
+        delivery_fact = (facts.get("delivery") or {}).get("value", "")
+        if payee_fact:
+            _ensure_entity(payee_fact, "B37a")
+        if refund_fact:
+            _ensure_entity(refund_fact, "B17b")
+        if delivery_fact:
+            _ensure_entity(delivery_fact, "B37a")
+
+        edge_idx = 0
+        seen_edge_keys: set[tuple[str, str, str, str]] = set()
+
+        def _add_edge(src: str, dst: str, etype: str, stream_id: str, doc_id: str, quote: str) -> None:
+            nonlocal edge_idx
+            if not src or not dst or src == dst:
+                return
+            key = (src, dst, etype, stream_id)
+            if key in seen_edge_keys:
+                return
+            seen_edge_keys.add(key)
+            edge_idx += 1
+            edges.append({
+                "id": f"r{edge_idx}",
+                "from": src,
+                "to": dst,
+                "type": etype,
+                "stream_id": stream_id,
+                "doc_id": doc_id,
+                "quote": quote or f"{src} -[{etype}]-> {dst}",
+                "enabled": True,
+            })
+
+        if streams_in:
+            for idx, st in enumerate(streams_in, 1):
+                sid = _clean_id(st.get("stream_ref") or st.get("stream_id") or f"S{idx}", f"S{idx}")
+                if any(n["id"] == sid for n in nodes):
+                    sid = f"S{idx}"
+                anchor = str(st.get("target_mechanism") or "B37a").strip() or "B37a"
+                if anchor == "B17b":
+                    anchor = "B37a"  # Anchor at B37a so B37a -> B17b rule column evaluates cleanly
+                payee = _ensure_entity(st.get("payment_recipient") or payee_fact, "B37a")
+                obligor = _ensure_entity(st.get("refund_obligor") or refund_fact, "B17b")
+                executor = _ensure_entity(st.get("refund_executor") or "", "B17b")
+                sec_ben = _ensure_entity(st.get("security_beneficiary") or "", "B46")
+                route_parts = [p for p in (buyer_id, payee, executor, obligor, sec_ben) if p]
+                route = " → ".join(dict.fromkeys(route_parts))
+                findings = st.get("findings") or []
+                label = str(st.get("label") or f"{sid} · {st.get('stream_kind') or 'Payment stream'}")
+                if findings:
+                    label = f"{label} [{', '.join(findings)}]"
+                nodes.append({
+                    "id": sid,
+                    "label": label,
+                    "kind": "Stream",
+                    "amount": "",
+                    "period": str(st.get("stream_assessment") or assessment),
+                    "route": route,
+                    "anchor_mechanism": anchor,
+                })
+                q = (st.get("quotes") or [""])[0]
+                if payee:
+                    _add_edge(buyer_id, payee, "PAYS", sid, "contract-review", q)
+                if executor and obligor and executor != obligor:
+                    _add_edge(obligor, executor, "CONTROLS", sid, "contract-review", q)
+                    _add_edge(executor, buyer_id, "OWES_REFUND", sid, "contract-review", q)
+                elif obligor:
+                    _add_edge(obligor, buyer_id, "OWES_REFUND", sid, "contract-review", q)
+                if sec_ben:
+                    _add_edge(buyer_id, sec_ben, "CONTROLS", sid, "contract-review", q)
+        else:
+            sid = "S1"
+            payee = _ensure_entity(payee_fact, "B37a")
+            obligor = _ensure_entity(refund_fact, "B17b")
+            nodes.append({
+                "id": sid,
+                "label": f"S1 · Primary Contract Payment ({assessment})",
+                "kind": "Stream",
+                "period": assessment,
+                "route": " → ".join(dict.fromkeys(p for p in (buyer_id, payee, obligor) if p)),
+                "anchor_mechanism": "B37a",
+            })
+            if payee:
+                _add_edge(buyer_id, payee, "PAYS", sid, "contract-review", (facts.get("payment") or {}).get("quote", ""))
+            if obligor:
+                _add_edge(obligor, buyer_id, "OWES_REFUND", sid, "contract-review", (facts.get("refund") or {}).get("quote", ""))
+
+        # Pull any additional inter-entity relations (SUBCONTRACTS_TO / SWEEPS_CASH_TO / CONTROLS) from contract text
+        if contract_text and contract_text.strip():
+            for rel in extract_entity_relations(contract_text):
+                src = _ensure_entity(rel["source"], "B37a")
+                dst = _ensure_entity(rel["target"], "B17b")
+                _add_edge(src, dst, rel["rel"], "", "contract-text", rel["quote"])
+
+        warn_codes = [w.get("code") or w.get("kind") for w in (review.get("structural_warnings") or []) if w.get("code") or w.get("kind")]
+        desc = (
+            f"Imported from Contract Review ({assessment}: {match_title}) · "
+            f"{sum(1 for n in nodes if n['kind'] == 'Stream')} stream(s)"
+            + (f" · warnings: {', '.join(warn_codes)}" if warn_codes else "")
+        )
+        return self.load_state({
+            "name": f"Contract Review → flow.rl ({assessment})",
+            "description": desc,
+            "nodes": nodes,
+            "edges": edges,
+            "evidence": [],
+        })
+
     def upsert_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         nid = _clean_id(payload.get("id", ""), "")
         if not nid:
@@ -678,10 +824,49 @@ class StateFlowWorkbench:
                 if len(set(r["nodes"])) == len(r["nodes"])
             ]
 
+            # 4. Native Relate Cypher transitive CONTROLS hierarchy for shared-entity evidence broadcast
+            ctrl_rows = conn.execute(
+                """
+                MATCH (p:Entity)-[:CONTROLS*1..4]->(c:Entity)
+                WHERE p.id <> c.id
+                RETURN DISTINCT p.id AS parent, c.id AS child
+                """
+            ).fetchall()
+            controlled_by: dict[str, set[str]] = {}
+            for r in ctrl_rows:
+                controlled_by.setdefault(r["child"], set()).add(r["parent"])
+
+        # Compute live Entity -> impacted Units reachability map over currently ENABLED edges
+        entity_ids = [n["id"] for n in self._state["nodes"] if n["kind"] == "Entity"]
+        entity_reach: dict[str, list[str]] = {eid: [] for eid in entity_ids}
+        entity_reach_sets: dict[str, set[str]] = {eid: set() for eid in entity_ids}
+        for edge in self._state["edges"]:
+            if not edge["enabled"]:
+                continue
+            sid = edge.get("stream_id") or ""
+            if not sid:
+                continue
+            for endpoint in (edge["from"], edge["to"]):
+                if endpoint in entity_reach_sets:
+                    entity_reach_sets[endpoint].add(sid)
+                    for parent in controlled_by.get(endpoint, ()):
+                        if parent in entity_reach_sets:
+                            entity_reach_sets[parent].add(sid)
+        for cyc in cycles:
+            for node_id in cyc["nodes"]:
+                if node_id in entity_reach_sets:
+                    entity_reach_sets[node_id].add(cyc["id"])
+                    for parent in controlled_by.get(node_id, ()):
+                        if parent in entity_reach_sets:
+                            entity_reach_sets[parent].add(cyc["id"])
+        for eid in entity_ids:
+            entity_reach[eid] = sorted(entity_reach_sets[eid])
+
         return {
             "cycles": cycles,
             "subcontract_chains": sub_chains,
             "state_chains": state_chains,
+            "entity_reachability": entity_reach,
             "active_edge_count": sum(1 for e in self._state["edges"] if e["enabled"]),
             "disabled_edge_count": sum(1 for e in self._state["edges"] if not e["enabled"]),
         }
@@ -792,8 +977,10 @@ class StateFlowWorkbench:
 
         unit_ids = [u["unit_id"] for u in units]
         unit_id_map = {uid.casefold(): uid for uid in unit_ids}
+        entity_reach: dict[str, list[str]] = topo.get("entity_reachability") or {}
+        entity_id_map = {eid.casefold(): eid for eid in entity_reach}
 
-        # Evaluate each orthogonal cell (Unit × Rule) independently!
+        # Evaluate each orthogonal cell (Unit × Rule) independently, PLUS shared-entity broadcast along active edges!
         cells: list[dict[str, Any]] = []
         product_transitions: list[dict[str, Any]] = []
         mechanism_badges: dict[str, dict[str, Any]] = {}
@@ -831,6 +1018,7 @@ class StateFlowWorkbench:
                 cid = rule["condition_id"]
                 matched_obs: list[dict[str, Any]] = []
                 ambiguous_quotes: list[str] = []
+                propagated_from: list[dict[str, Any]] = []
 
                 for ev in self._state["evidence"]:
                     if ev["condition_id"] != cid:
@@ -840,6 +1028,24 @@ class StateFlowWorkbench:
                         ambiguous_quotes.append(q)
                         continue
                     target_u = ev.get("unit_id", "").strip()
+                    # 1. Shared-entity topology broadcast (coupled rows sharing Entity node / CONTROLS parent)
+                    if target_u and target_u.casefold() in entity_id_map and (
+                        ev.get("scope_mode") == "entity_broadcast" or target_u.casefold() not in unit_id_map
+                    ):
+                        canonical_ent = entity_id_map[target_u.casefold()]
+                        if uid in entity_reach.get(canonical_ent, ()):
+                            matched_obs.append({
+                                "criterion_id": ev["criterion_id"],
+                                "status": ev["status"],
+                                "quote": q,
+                            })
+                            propagated_from.append({
+                                "entity_id": canonical_ent,
+                                "status": ev["status"],
+                                "quote": q,
+                            })
+                        continue
+                    # 2. Local per-unit orthogonal isolation (affects ONLY this single unit row)
                     if target_u and target_u.casefold() in unit_id_map:
                         if unit_id_map[target_u.casefold()] == uid:
                             matched_obs.append({
@@ -848,7 +1054,7 @@ class StateFlowWorkbench:
                                 "quote": q,
                             })
                         continue
-                    # Unscoped: bind ONLY if quote uniquely names this single unit
+                    # 3. Unscoped: bind ONLY if quote uniquely names this single unit
                     mentioned = [u_id for u_id in unit_ids if re.search(rf"(?<!\w){re.escape(u_id)}(?!\w)", q, re.I)]
                     if len(mentioned) == 1 and mentioned[0] == uid:
                         matched_obs.append({
@@ -870,6 +1076,8 @@ class StateFlowWorkbench:
                 scoped_ev = {cid: {"observations": matched_obs}} if matched_obs else {}
                 [checked] = check_edges([edge_row], corpus_text, scoped_ev)
 
+                prop_entities = list(dict.fromkeys(p["entity_id"] for p in propagated_from))
+
                 # Derive orthogonal product state
                 if unit["unit_kind"] == "Cycle" and not matched_obs:
                     state = "CYCLE_ALERT"
@@ -881,15 +1089,33 @@ class StateFlowWorkbench:
                 elif checked["trigger_status"] == REVIEWER_CONFLICT:
                     state = "CONFLICT"
                     verdict = checked["acceptance_verdict"]
-                    reason = checked["acceptance_reason"]
+                    if prop_entities:
+                        reason = (
+                            f"Conflict on ({uid} ⊗ {rule['to_id']}): local observation conflicts with "
+                            f"entity-level broadcast propagated from {', '.join(prop_entities)}."
+                        )
+                    else:
+                        reason = checked["acceptance_reason"]
                 elif checked["trigger_status"] == REFUTED:
                     state = "REFUTED"
                     verdict = checked["acceptance_verdict"]
-                    reason = f"Scoped refutation pruned ONLY ({uid} ⊗ {rule['to_id']}); sibling units stay unaffected."
+                    if prop_entities:
+                        reason = (
+                            f"Entity-level refutation broadcast from {', '.join(prop_entities)} "
+                            f"along active flow.rl edges to ({uid} ⊗ {rule['to_id']})."
+                        )
+                    else:
+                        reason = f"Scoped refutation pruned ONLY ({uid} ⊗ {rule['to_id']}); sibling units stay unaffected."
                 elif checked["trigger_status"] == CONFIRMED:
                     state = "CONFIRMED"
                     verdict = checked["acceptance_verdict"]
-                    reason = checked["acceptance_reason"]
+                    if prop_entities:
+                        reason = (
+                            f"Entity-level confirmation broadcast from shared node {', '.join(prop_entities)} "
+                            f"along active flow.rl edges to ({uid} ⊗ {rule['to_id']})."
+                        )
+                    else:
+                        reason = checked["acceptance_reason"]
                 elif ambiguous_quotes and not matched_obs:
                     state = "SCOPE_AMBIGUOUS"
                     verdict = "scope_clarification_required"
@@ -915,6 +1141,7 @@ class StateFlowWorkbench:
                     "trigger_status": checked["trigger_status"],
                     "verdict": verdict,
                     "reason": reason,
+                    "propagated_from": prop_entities,
                     "quotes": checked["source_quotes"] or ambiguous_quotes or unit.get("quotes", []),
                     "conflict_quotes": checked["conflict_quotes"],
                 }
@@ -922,8 +1149,24 @@ class StateFlowWorkbench:
                 _bump_badge(rule["from_id"], state)
                 _bump_badge(rule["to_id"], state)
 
-                # Record intra-cell state transition (OPEN -> state)
-                if state != "OPEN":
+                # Record intra-cell state transition (OPEN -> state) & entity-broadcast transitions
+                if propagated_from:
+                    for p_info in propagated_from:
+                        product_transitions.append({
+                            "id": f"pt:bcast:{p_info['entity_id']}:{cell_id}",
+                            "kind": "entity_broadcast",
+                            "unit_id": uid,
+                            "from_node": f"Entity:{p_info['entity_id']}[BROADCAST:{p_info['status'].upper()}]",
+                            "to_node": f"{uid}⊗{rule['to_id']}[{state}]",
+                            "from_cell": cell_id,
+                            "to_cell": cell_id,
+                            "from_state": "OPEN",
+                            "to_state": state,
+                            "rule_edge": f"{rule['from_id']} → {rule['to_id']}",
+                            "condition_id": cid,
+                            "quote": p_info["quote"],
+                        })
+                elif state != "OPEN":
                     product_transitions.append({
                         "id": f"pt:{cell_id}",
                         "kind": "evidence_transition" if state in ("CONFIRMED", "REFUTED", "CONFLICT", "SCOPE_AMBIGUOUS") else "cycle_projection",
@@ -1070,6 +1313,7 @@ class StateFlowWorkbench:
             "flow": self.snapshot(),
             "rules_pack": dict(rules_store.pack),
             "topology": topo,
+            "entity_reachability": entity_reach,
             "units": units,
             "rules": [
                 {

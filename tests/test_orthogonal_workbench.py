@@ -407,6 +407,71 @@ class OrthogonalWorkbenchAndHttpTests(unittest.TestCase):
         self.assertIsNotNone(imp["registered_pack"])
         self.assertEqual(imp["registered_pack"]["filename"], "custom-rules.rl")
 
+        # 6. Shared-Entity Broadcast Propagation vs Local Isolation + Counterfactual Cut
+        st, _, raw = call("POST", "/workbench/preset", json.dumps({"preset": "multistream"}).encode())
+        self.assertEqual(st, 200)
+        p0 = json.loads(raw)
+        self.assertEqual(p0["entity_reachability"]["D1"], ["C1", "C3"])
+        self.assertEqual(p0["entity_reachability"]["D2"], ["C2"])
+        self.assertEqual(p0["entity_reachability"]["A"], ["C1", "C2", "C3"])
+
+        # Broadcast on D1 while C1 has local refutation -> C1=CONFLICT, C2=OPEN (untouched!), C3=CONFIRMED
+        st, _, raw = call(
+            "POST",
+            "/workbench/evidence",
+            json.dumps({
+                "unit_id": "D1",
+                "condition_id": "nominal_counterparty_controls_nothing",
+                "status": "confirmed",
+                "scope_mode": "entity_broadcast",
+                "quote": "Branch D1 payout accounts are controlled outside Subsidiary B.",
+            }).encode(),
+        )
+        self.assertEqual(st, 200)
+        p_d1 = json.loads(raw)
+        b17b_d1 = {c["unit_id"]: (c["state"], c["propagated_from"]) for c in p_d1["cells"] if c["rule_to"] == "B17b"}
+        self.assertEqual(b17b_d1, {
+            "C1": ("CONFLICT", ["D1"]),
+            "C2": ("OPEN", []),
+            "C3": ("CONFIRMED", ["D1"]),
+        })
+        self.assertTrue(any(t["kind"] == "entity_broadcast" for t in p_d1["product_transitions"]))
+
+        # Clear, broadcast on shared intermediary E (hits all 3), then cut C1's edges -> C1 drops back to OPEN!
+        call("POST", "/workbench/evidence", json.dumps({"action": "clear"}).encode())
+        st, _, raw = call(
+            "POST",
+            "/workbench/evidence",
+            json.dumps({
+                "unit_id": "E",
+                "condition_id": "nominal_counterparty_controls_nothing",
+                "status": "confirmed",
+                "scope_mode": "entity_broadcast",
+                "quote": "Intermediary E bank account is frozen across all dispatch batches.",
+            }).encode(),
+        )
+        self.assertEqual(st, 200)
+        b17b_e = {c["unit_id"]: c["state"] for c in json.loads(raw)["cells"] if c["rule_to"] == "B17b"}
+        self.assertEqual(b17b_e, {"C1": "CONFIRMED", "C2": "CONFIRMED", "C3": "CONFIRMED"})
+
+        call("POST", "/workbench/edge", json.dumps({"action": "toggle", "id": "e2", "enabled": False}).encode())
+        st, _, raw = call("POST", "/workbench/edge", json.dumps({"action": "toggle", "id": "e3", "enabled": False}).encode())
+        self.assertEqual(st, 200)
+        b17b_cut = {c["unit_id"]: c["state"] for c in json.loads(raw)["cells"] if c["rule_to"] == "B17b"}
+        self.assertEqual(b17b_cut, {"C1": "OPEN", "C2": "CONFIRMED", "C3": "CONFIRMED"})
+
+        # 7. Real SEC Azul/ATR contract -> review -> Send directly to State .rl Workbench!
+        st, _, azul_raw = call("GET", "/review_prepayment/example?case=azul")
+        self.assertEqual(st, 200)
+        azul_text = azul_raw.decode("utf-8")
+        st, _, raw = call("POST", "/workbench/from_review", json.dumps({"text": azul_text}).encode())
+        self.assertEqual(st, 200)
+        p_azul = json.loads(raw)
+        self.assertGreaterEqual(len(p_azul["units"]), 2)
+        anchors = {u["anchor_mechanism"] for u in p_azul["units"]}
+        self.assertIn("B46", anchors)
+        self.assertIn("B37a", anchors)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,13 +98,30 @@ def main() -> None:
               f"sphere_satellites={len(p_an['sphere_overlay']['satellites'])}, "
               f"badges={list(p_an['sphere_overlay']['mechanism_badges'])}")
 
-        print("\n=== 5. Mechanism Feedback Loop Detection (Rules Axis) ===")
-        wb_store = svc_pd.store
-        wb_store._rows(
-            "MATCH (a:Mechanism {id:'B46'}), (b:Mechanism {id:'B38'}) "
-            "CREATE (a)-[:EVOLVES_TO {condition_id:'cycle_back_b38', trigger:'Guarantee exhaustion forces renewed rollover'}]->(b)"
-        )
-        # Confirm a synthetic 3-hop mechanism cycle B38 -> B78 -> B46 -> B38
+        print("\n=== 5. Shared-Entity Broadcast vs Local Isolation + Real SEC Contract -> flow.rl ===")
+        wb.load_preset("multistream")
+        wb.add_evidence({
+            "unit_id": "D1",
+            "condition_id": "nominal_counterparty_controls_nothing",
+            "status": "confirmed",
+            "scope_mode": "entity_broadcast",
+            "quote": "Branch D1 payout accounts are controlled outside Subsidiary B.",
+        })
+        p_bcast = wb.project_onto_rules(svc_pd.store)
+        print("  Reachability:", p_bcast["entity_reachability"])
+        for c in p_bcast["cells"]:
+            if c["rule_to"] == "B17b":
+                print(f"  Broadcast D1 -> ({c['unit_id']} ⊗ B17b) = {c['state']:9s} | propagated_from={c['propagated_from']}")
+
+        from structmem.prepayment import review_prepayment
+        azul_path = Path(__file__).parent / "data" / "real_cases" / "ablation" / "real-ablation-05-azul-atr-blank-lc-negative.full.txt"
+        if azul_path.is_file():
+            azul_text = azul_path.read_text(encoding="utf-8")
+            rev = review_prepayment(svc_pd.store, azul_text)
+            wb.load_from_contract_review(rev, azul_text)
+            p_azul = wb.project_onto_rules(svc_pd.store)
+            print(f"  Real SEC Azul/ATR -> flow.rl: units={[(u['unit_id'], u['anchor_mechanism']) for u in p_azul['units']]}, "
+                  f"sphere_badges={list(p_azul['sphere_overlay']['mechanism_badges'])}")
         print("  Ready for live UI: python server.py --demo-packs  (click 'State .rl Workbench ⊗' -> 'Project onto 3D Sphere ↗')")
     finally:
         svc_pd.close()

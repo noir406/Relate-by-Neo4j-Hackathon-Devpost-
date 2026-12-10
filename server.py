@@ -53,6 +53,7 @@ HTML_UI = r"""<!doctype html>
       <button class="primary" type="button" data-case="split">Run example</button>
       <button type="button" data-case="partial">Partial Contract</button>
       <button type="button" data-case="safe">Real US SEC clause (Retained)</button>
+      <button type="button" data-case="azul">Real US SEC Multi-Stream (Azul/ATR)</button>
       <button type="button" data-case="guarantee">Real Public Guarantee (Chinese source)</button>
       <button class="edit" type="button" id="openContract" aria-controls="contractEditor" aria-expanded="false">Review contract</button>
     </div>
@@ -72,9 +73,17 @@ HTML_UI = r"""<!doctype html>
     <div id="prepaymentResults" hidden>
       <section id="assessment" class="assessment" aria-label="Contract assessment">
         <div><div id="assessmentBadge" class="verdict"></div><h2 id="assessmentTitle"></h2><p id="assessmentCheck"></p></div>
-        <div class="case-source" id="caseSource"></div>
+        <div class="assessment-side">
+          <div class="case-source" id="caseSource"></div>
+          <button type="button" id="sendReviewToWorkbench">Send to State .rl Workbench ⊗</button>
+        </div>
       </section>
       <section id="facts" class="facts" aria-label="Evidence from the contract"></section>
+      <section id="streamSection" class="streams-panel" aria-label="Payment streams and structural findings" hidden>
+        <div class="streams-head"><h2>Payment streams &amp; structural findings</h2><small id="streamSummary"></small></div>
+        <div id="streamWarnings" class="stream-warnings"></div>
+        <div id="streamCards" class="stream-cards"></div>
+      </section>
       <section class="graph" aria-labelledby="graphTitle">
         <header class="section-head"><div><h2 id="graphTitle">Relate paths</h2><p id="graphSummary"></p></div><div class="key" aria-label="Relationship styles"><span><i></i>Assessment</span><span><i></i>Distinction</span><span><i></i>Trigger to verify</span></div></header>
         <div id="graphFrame">
@@ -270,7 +279,9 @@ HTML_UI = r"""<!doctype html>
           <label>Evidence Quote<input id="wbEvQuote" placeholder="e.g. For C2, intermediary E exclusively controls payout account." required></label>
           <div class="wb-actions">
             <button type="submit" class="primary">Apply transition</button>
-            <button type="button" id="wbQuickConfirmC2">Quick: Confirm C2</button>
+            <button type="button" id="wbQuickConfirmC2">Quick: Confirm C2 (Local)</button>
+            <button type="button" id="wbQuickBroadcastD1">Quick: Broadcast D1 (C1 &amp; C3)</button>
+            <button type="button" id="wbQuickBroadcastE">Quick: Broadcast E (All 3)</button>
             <button type="button" id="wbQuickAmbig">Quick: Ambiguous 'C1 or C2'</button>
             <button type="button" id="wbClearEv">Clear evidence</button>
           </div>
@@ -543,6 +554,18 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk .wb-pill.s-CONFLICT, #structmem-review-desk .wb-pill.s-SCOPE_AMBIGUOUS { background:color-mix(in srgb,#9b6bff 22%,var(--surface)); color:#8b5cf6; }
 #structmem-review-desk .inspector-ortho { border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line)); background:color-mix(in srgb,var(--accent) 6%,var(--surface)); border-radius:8px; padding:8px; display:grid; gap:6px; }
 #structmem-review-desk #inspectorOrthoRows { display:grid; gap:4px; font-size:11px; }
+#structmem-review-desk .assessment-side { display:grid; gap:6px; justify-items:end; }
+#structmem-review-desk .streams-panel { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px; display:grid; gap:10px; }
+#structmem-review-desk .streams-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:6px; }
+#structmem-review-desk .streams-head h2 { font-size:15px; }
+#structmem-review-desk .streams-head small { color:var(--muted); font-size:11px; }
+#structmem-review-desk .stream-warnings { display:grid; gap:6px; }
+#structmem-review-desk .stream-warn { padding:8px 10px; border-radius:8px; border:1px solid color-mix(in srgb,var(--red) 40%,var(--line)); background:color-mix(in srgb,var(--red) 8%,var(--surface)); font-size:12px; }
+#structmem-review-desk .stream-warn strong { color:var(--red); }
+#structmem-review-desk .stream-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:8px; }
+#structmem-review-desk .stream-card { border:1px solid var(--line); border-radius:8px; padding:9px 10px; background:var(--raised); display:grid; gap:4px; font-size:12px; }
+#structmem-review-desk .stream-card-top { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+#structmem-review-desk .wb-bcast { display:inline-block; margin-top:3px; padding:1px 6px; border-radius:999px; font:650 10px var(--mono); background:color-mix(in srgb,var(--accent) 16%,var(--surface)); color:var(--accent); }
 @media(pointer:coarse) { #structmem-review-desk button { min-height: 44px; } }
 </style>
 <script>
@@ -598,6 +621,7 @@ HTML_UI = r"""<!doctype html>
     split: 'Synthetic split-liability sample',
     partial: 'Synthetic partial contract',
     safe: 'SEC supply agreement · section 7.6',
+    azul: 'SEC aircraft maintenance · Exhibit 13 & §13.5 (Azul/ATR)',
     guarantee: 'Fujian public procurement · clause excerpt',
     custom: 'User-provided contract text'
   };
@@ -608,7 +632,7 @@ HTML_UI = r"""<!doctype html>
   const fieldLabels = {payment:'Payee',delivery:'Delivery',refund:'Refund',backstop:'Backstop'};
   const statLabels = {mechanisms:'Mechanisms',confusable_edges:'CONFUSABLE_WITH',evolves_edges:'EVOLVES_TO',personal_memories:'Memories',verification_cache:'VerifyCache'};
   const buttons = [...root.querySelectorAll('[data-case]')];
-  let graphData, selected, lastWidth = 0;
+  let graphData, selected, lastWidth = 0, lastReviewResult = null;
   let network, reviewPaths = [], activePath = 'all', activeNode, lastLauncher;
   let reviewNode = null, centeredNode = null;
   const contractText = byId('prepaymentText');
@@ -1113,13 +1137,51 @@ HTML_UI = r"""<!doctype html>
     }));
   }
 
+  function renderStreams(review) {
+    const section = byId('streamSection');
+    const streams = review.payment_streams || [];
+    const warnings = review.structural_warnings || [];
+    const show = warnings.length > 0 || streams.length > 1;
+    section.hidden = !show;
+    if (!show) return;
+    byId('streamSummary').textContent = streams.length + ' stream(s) · ' + warnings.length + ' structural warning(s) persisted in Relate';
+    byId('streamWarnings').replaceChildren(...warnings.map(w => {
+      const box = create('div', '', 'stream-warn');
+      box.append(create('strong', (w.code || w.kind || 'warning') + ': '), create('span', w.message || ''));
+      if (w.quote) box.append(create('blockquote', w.quote));
+      return box;
+    }));
+    byId('streamCards').replaceChildren(...streams.map((s, idx) => {
+      const card = create('article', '', 'stream-card');
+      const top = create('div', '', 'stream-card-top');
+      top.append(
+        create('strong', (s.stream_ref || ('S' + (idx + 1))) + ' · ' + (s.label || s.stream_kind || 'Payment stream')),
+        create('code', '→ ' + (s.target_mechanism || 'B37a'))
+      );
+      card.append(top);
+      const meta = [s.stream_assessment, s.graph_relation, ...(s.findings || [])].filter(Boolean).join(' · ');
+      if (meta) card.append(create('small', meta));
+      const roles = [
+        s.payment_recipient ? 'Payee: ' + s.payment_recipient : '',
+        s.refund_obligor ? 'Refund obligor: ' + s.refund_obligor : '',
+        s.refund_executor ? 'Executor: ' + s.refund_executor : '',
+        s.security_beneficiary ? 'Security beneficiary: ' + s.security_beneficiary : ''
+      ].filter(Boolean).join(' | ');
+      if (roles) card.append(create('div', roles));
+      if (s.quotes?.[0]) card.append(create('blockquote', s.quotes[0].slice(0, 180) + (s.quotes[0].length > 180 ? '…' : '')));
+      return card;
+    }));
+  }
+
   function renderReview(review, sample) {
+    lastReviewResult = review;
     byId('assessment').dataset.assessment = review.assessment;
     byId('assessmentBadge').textContent = stateLabels[review.assessment] || review.assessment;
     byId('assessmentTitle').textContent = review.match.title;
     byId('assessmentCheck').textContent = review.match.check;
     byId('caseSource').textContent = sourceLabels[sample];
     renderFacts(review);
+    renderStreams(review);
     renderFollowup(review);
     selectReviewNode(null);
     centeredNode=null;
@@ -1694,9 +1756,11 @@ HTML_UI = r"""<!doctype html>
 
   function clearPackView() {
     lastLauncher=null;
+    lastReviewResult=null;
     centeredNode=null;
     selectReviewNode(null);
     byId('prepaymentResults').hidden=true;
+    byId('streamSection').hidden=true;
     byId('reviewError').hidden=true;
     byId('contractEditor').hidden=true;
     byId('openContract').setAttribute('aria-expanded','false');
@@ -1935,11 +1999,25 @@ HTML_UI = r"""<!doctype html>
     byId('wbNodeAnchor').replaceChildren(...mechOpts);
     if (network?.nodes.has('B37a')) byId('wbNodeAnchor').value = 'B37a';
 
-    const unitOpts = [
-      ...(proj.units || []).map(u => { const o = create('option', u.unit_id + ' · ' + u.label); o.value = u.unit_id; return o; }),
-      (() => { const o = create('option', '(Unscoped / Ambiguous quote)'); o.value = ''; return o; })()
-    ];
-    byId('wbEvUnit').replaceChildren(...unitOpts);
+    const evSelect = byId('wbEvUnit');
+    const localGroup = document.createElement('optgroup');
+    localGroup.label = 'Local Unit (Orthogonal Isolation)';
+    for (const u of proj.units || []) {
+      const o = create('option', u.unit_id + ' · ' + u.label);
+      o.value = 'unit:' + u.unit_id;
+      localGroup.append(o);
+    }
+    const entityGroup = document.createElement('optgroup');
+    entityGroup.label = 'Shared Entity (Graph Topology Broadcast)';
+    for (const [eid, targets] of Object.entries(proj.entity_reachability || {})) {
+      if (!targets.length) continue;
+      const o = create('option', 'Entity ' + eid + ' (broadcasts → ' + targets.join(', ') + ')');
+      o.value = 'entity:' + eid;
+      entityGroup.append(o);
+    }
+    const ambOpt = create('option', '(Unscoped / Ambiguous quote)');
+    ambOpt.value = '';
+    evSelect.replaceChildren(localGroup, ...(entityGroup.children.length ? [entityGroup] : []), ambOpt);
     byId('wbEvRule').replaceChildren(...(proj.rules || []).map(r => {
       const o = create('option', r.from_id + ' → ' + r.to_id + ' (' + r.condition_id + ')');
       o.value = r.condition_id; return o;
@@ -1970,6 +2048,7 @@ HTML_UI = r"""<!doctype html>
       const tdU = create('td'); tdU.append(create('strong', cell.unit_id), create('div', cell.unit_kind));
       const tdR = create('td'); tdR.append(create('code', cell.rule_from + ' → ' + cell.rule_to), create('div', cell.condition_id));
       const tdS = create('td'); tdS.append(create('span', cell.state, 'wb-pill s-' + cell.state));
+      if (cell.propagated_from?.length) tdS.append(create('div', '⇐ broadcast: ' + cell.propagated_from.join(', '), 'wb-bcast'));
       const tdV = create('td'); tdV.append(create('div', cell.reason || cell.verdict));
       const td3 = create('td');
       const btn = create('button', '3D ↗');
@@ -2066,6 +2145,22 @@ HTML_UI = r"""<!doctype html>
 
   byId('openWorkbenchFromGraph').addEventListener('click', openWorkbench);
   byId('openWorkbenchFromReview').addEventListener('click', openWorkbench);
+  byId('sendReviewToWorkbench').addEventListener('click', async () => {
+    if (!lastReviewResult) return openWorkbench();
+    const st = byId('wbStatus');
+    byId('reviewView').hidden = true;
+    byId('graphExplorer').hidden = true;
+    byId('workbenchView').hidden = false;
+    st.textContent = 'Converting contract review into flow.rl…';
+    try {
+      const proj = await api.wbPost('/workbench/from_review', {review:lastReviewResult, text:contractText.value || ''});
+      renderWorkbench(proj);
+      st.textContent = 'Loaded contract review into live flow.rl — click Project onto 3D Sphere ↗ to view fiber bundle.';
+    } catch (err) {
+      st.textContent = err.message;
+    }
+    byId('wbTitle').focus({preventScroll:true});
+  });
   byId('inspectorJumpWorkbench').addEventListener('click', openWorkbench);
   byId('wbBackGraph').addEventListener('click', () => openExplorer(activeNode, byId('wbBackGraph')));
   byId('wbBackReview').addEventListener('click', () => {
@@ -2102,10 +2197,18 @@ HTML_UI = r"""<!doctype html>
   });
   byId('wbEvidenceForm').addEventListener('submit', e => {
     e.preventDefault();
-    const uid = value('wbEvUnit');
+    const rawTarget = value('wbEvUnit');
+    let uid = '', scopeMode = 'unscoped';
+    if (rawTarget.startsWith('entity:')) {
+      uid = rawTarget.slice(7);
+      scopeMode = 'entity_broadcast';
+    } else if (rawTarget.startsWith('unit:')) {
+      uid = rawTarget.slice(5);
+      scopeMode = 'explicit';
+    }
     runWbAction('/workbench/evidence', {
       unit_id:uid, condition_id:value('wbEvRule'), status:value('wbEvStatus'),
-      quote:value('wbEvQuote'), scope_mode:uid ? 'explicit' : 'unscoped'
+      quote:value('wbEvQuote'), scope_mode:scopeMode
     });
     byId('wbEvQuote').value = '';
   });
@@ -2114,6 +2217,20 @@ HTML_UI = r"""<!doctype html>
     runWbAction('/workbench/evidence', {
       unit_id:'C2', condition_id:cid, status:'confirmed', scope_mode:'explicit',
       quote:'For C2, intermediary E holds exclusive signing authority over the payout account and Subsidiary B has no refund control.'
+    });
+  });
+  byId('wbQuickBroadcastD1').addEventListener('click', () => {
+    const cid = wbProjection?.rules?.[0]?.condition_id || 'nominal_counterparty_controls_nothing';
+    runWbAction('/workbench/evidence', {
+      unit_id:'D1', condition_id:cid, status:'confirmed', scope_mode:'entity_broadcast',
+      quote:'Branch D1 payout accounts are controlled exclusively outside Subsidiary B, blocking refund authority on all streams to D1.'
+    });
+  });
+  byId('wbQuickBroadcastE').addEventListener('click', () => {
+    const cid = wbProjection?.rules?.[0]?.condition_id || 'nominal_counterparty_controls_nothing';
+    runWbAction('/workbench/evidence', {
+      unit_id:'E', condition_id:cid, status:'confirmed', scope_mode:'entity_broadcast',
+      quote:'Intermediary E dispatch subsidiary bank account is frozen and exclusively controlled outside Subsidiary B across all batches.'
     });
   });
   byId('wbQuickAmbig').addEventListener('click', () => {
@@ -2198,6 +2315,8 @@ def contract_example(path: str) -> bytes | None:
         return (samples / "demo_prepayment_en_partial.txt").read_bytes()
     if path == "/review_prepayment/example?case=safe":
         return (samples / "real_cases" / "en-sec-miltenyi-bellicum.txt").read_bytes()
+    if path == "/review_prepayment/example?case=azul":
+        return (samples / "real_cases" / "ablation" / "real-ablation-05-azul-atr-blank-lc-negative.full.txt").read_bytes()
     if path == "/review_prepayment/example?case=guarantee":
         # Verbatim public clauses, limited to the text needed for this review.
         source = (samples / "real_cases" / "fujian-350001-fjxfzb-gk-2026017.txt").read_text(encoding="utf-8")
@@ -2530,6 +2649,22 @@ def make_handler(
                         wb.add_evidence(body)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
+                return self._json(200, wb.project_onto_rules(service.store))
+
+            if self.path == "/workbench/from_review":
+                text = body.get("text")
+                review_obj = body.get("review")
+                if not isinstance(review_obj, dict):
+                    if not isinstance(text, str) or not text.strip():
+                        return self._json(400, {"error": "Provide contract text or a review object."})
+                    evidence = body.get("condition_evidence")
+                    if evidence is not None and not isinstance(evidence, dict):
+                        return self._json(400, {"error": "Condition evidence must be a JSON object."})
+                    try:
+                        review_obj = english_review(review_prepayment(service.store, text, condition_evidence=evidence))
+                    except ValueError as exc:
+                        return self._json(422, {"error": str(exc)})
+                wb.load_from_contract_review(review_obj, str(text or ""))
                 return self._json(200, wb.project_onto_rules(service.store))
 
             return self._send(404, json.dumps({"error": "not_found"}).encode("utf-8"))
