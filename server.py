@@ -206,6 +206,7 @@ HTML_UI = r"""<!doctype html>
         <button type="button" id="wbExportRules">Export Rules .rl</button>
         <button type="button" class="primary" id="wbExportProduct">Export Orthogonal Product .rl</button>
         <button type="button" id="wbImportBtn">Import .rl…</button>
+        <button type="button" id="wbTransposeBtn" title="Mount a rules.rl pack upside-down onto Axis X for dual/cross-pack orthogonal projection">Transpose .rl → Axis X</button>
         <input type="file" id="wbImportInput" accept=".rl" hidden>
       </div>
     </header>
@@ -607,9 +608,10 @@ HTML_UI = r"""<!doctype html>
       wbPost:(path,body)=>request(path,body),
       wbExportUrl:kind=>'/workbench/export/'+kind,
       wbPackHeader:()=>pack ? {'X-StructMem-Pack':pack} : {},
-      async wbUploadRl(file) {
+      async wbUploadRl(file, forceAxis = '') {
         const headers={'Content-Type':'application/octet-stream','X-Filename':file.name};
         if (pack) headers['X-StructMem-Pack']=pack;
+        if (forceAxis) headers['X-Force-Axis']=forceAxis;
         const buf=await file.arrayBuffer();
         const res=await fetch('/workbench/import_rl',{method:'POST',cache:'no-store',headers,body:buf});
         const out=await res.json();
@@ -2359,17 +2361,21 @@ HTML_UI = r"""<!doctype html>
   byId('wbExportFlow').addEventListener('click', () => downloadRl('flow.rl', 'structmem-flow.rl'));
   byId('wbExportRules').addEventListener('click', () => downloadRl('rules.rl', 'structmem-rules-' + (currentPack?.id || 'pack') + '.rl'));
   byId('wbExportProduct').addEventListener('click', () => downloadRl('product.rl', 'structmem-orthogonal-product.rl'));
-  byId('wbImportBtn').addEventListener('click', () => byId('wbImportInput').click());
+  let pendingForceAxis = '';
+  byId('wbImportBtn').addEventListener('click', () => { pendingForceAxis = ''; byId('wbImportInput').click(); });
+  byId('wbTransposeBtn').addEventListener('click', () => { pendingForceAxis = 'x'; byId('wbImportInput').click(); });
   byId('wbImportInput').addEventListener('change', async e => {
     const file = e.currentTarget.files?.[0];
+    const axisMode = pendingForceAxis;
+    pendingForceAxis = '';
     e.currentTarget.value = '';
     if (!file) return;
     const st = byId('wbStatus');
     const pst = byId('packStatus');
-    st.textContent = 'Importing ' + file.name + '…';
-    pst.textContent = 'Importing ' + file.name + '…';
+    st.textContent = (axisMode === 'x' ? 'Transposing ' : 'Importing ') + file.name + '…';
+    pst.textContent = st.textContent;
     try {
-      const res = await api.wbUploadRl(file);
+      const res = await api.wbUploadRl(file, axisMode);
       if (res.registered_pack) {
         const key = addPackOption(res.registered_pack);
         packChoice.value = key;
@@ -2639,17 +2645,19 @@ def make_handler(
                 raw_payload = self.rfile.read(length)
                 ctype = (self.headers.get("Content-Type") or "").lower()
                 filename = Path(self.headers.get("X-Filename") or "uploaded.rl").name
+                force_axis = (self.headers.get("X-Force-Axis") or "").strip().lower() or None
                 if "application/json" in ctype:
                     try:
                         parsed = json.loads(raw_payload.decode("utf-8"))
                         filename = Path(str(parsed.get("filename") or filename)).name
+                        force_axis = str(parsed.get("force_axis") or force_axis or "").strip().lower() or None
                         raw_bytes = base64.b64decode(str(parsed.get("base64") or ""), validate=True)
                     except Exception as exc:
                         return self._json(400, {"error": f"Invalid base64 .rl payload: {exc}"})
                 else:
                     raw_bytes = raw_payload
                 try:
-                    info = wb.import_rl_bytes(raw_bytes, filename=filename)
+                    info = wb.import_rl_bytes(raw_bytes, filename=filename, force_axis=force_axis)
                 except ValueError as exc:
                     return self._json(422, {"error": str(exc)})
                 registered_pack = None

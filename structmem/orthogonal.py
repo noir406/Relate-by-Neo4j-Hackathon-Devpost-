@@ -1925,8 +1925,8 @@ class StateFlowWorkbench:
     # Live `.rl` Import (auto-detects state_flow, mechanism_rules, or orthogonal_product)
     # -----------------------------------------------------------------------
 
-    def import_rl_bytes(self, raw_bytes: bytes, filename: str = "imported.rl") -> dict[str, Any]:
-        """Inspect and load a binary Neo4j Relate `.rl` file (with GraphManifest & L1 generic fallback)."""
+    def import_rl_bytes(self, raw_bytes: bytes, filename: str = "imported.rl", *, force_axis: str | None = None) -> dict[str, Any]:
+        """Inspect and load a binary Neo4j Relate `.rl` file (with GraphManifest, L1 generic fallback & Axis-X transpose)."""
         if not raw_bytes or len(raw_bytes) < 16:
             raise ValueError("Uploaded file is empty or not a valid .rl database.")
         manifest_warnings: list[str] = []
@@ -1981,6 +1981,61 @@ class StateFlowWorkbench:
 
                     if not flow_nodes:
                         if mech_count > 0:
+                            if (force_axis or "").strip().lower() == "x":
+                                # Dual / Transpose mount: project a rules.rl pack onto Axis X (Mechanism -> Stream, EVOLVES_TO -> TRANSITIONS_TO)
+                                m_rows = conn.execute(
+                                    "MATCH (m:Mechanism) RETURN m.id AS id, m.name AS name, m.summary AS summary ORDER BY m.id"
+                                ).fetchall()
+                                e_rows = conn.execute(
+                                    "MATCH (a:Mechanism)-[r:EVOLVES_TO]->(b:Mechanism) "
+                                    "RETURN a.id AS src, b.id AS dst, r.trigger AS trig"
+                                ).fetchall()
+                                t_nodes = [
+                                    {
+                                        "id": r["id"],
+                                        "label": r["name"] or r["id"],
+                                        "kind": "Stream",
+                                        "amount": "",
+                                        "period": "transposed",
+                                        "route": "",
+                                        "anchor_mechanism": r["id"],
+                                    }
+                                    for r in m_rows
+                                ]
+                                t_edges = [
+                                    {
+                                        "id": f"tr{idx}",
+                                        "from": r["src"],
+                                        "to": r["dst"],
+                                        "type": "TRANSITIONS_TO",
+                                        "stream_id": r["src"],
+                                        "doc_id": filename,
+                                        "quote": r["trig"] or f"{r['src']} -> {r['dst']}",
+                                        "enabled": True,
+                                    }
+                                    for idx, r in enumerate(e_rows, 1)
+                                ]
+                                self.load_state({
+                                    "name": f"Transposed Axis X ← {Path(filename).stem}",
+                                    "description": (
+                                        f"Dual/Transpose mount of {filename} ({len(t_nodes)} mechanisms, "
+                                        f"{len(t_edges)} EVOLVES_TO transitions) onto Axis X for cross-pack orthogonal comparison."
+                                    ),
+                                    "graph_role": "transposed_rules_to_flow",
+                                    "nodes": t_nodes,
+                                    "edges": t_edges,
+                                    "evidence": [],
+                                    "manifest_warnings": manifest_warnings,
+                                })
+                                return {
+                                    "imported_role": "transposed_rules_to_flow",
+                                    "filename": filename,
+                                    "node_count": len(t_nodes),
+                                    "edge_count": len(t_edges),
+                                    "mechanism_count": mech_count,
+                                    "manifest": manifest_info,
+                                    "manifest_warnings": manifest_warnings,
+                                }
                             return {
                                 "imported_role": "mechanism_rules",
                                 "filename": filename,
