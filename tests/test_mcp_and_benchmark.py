@@ -247,6 +247,96 @@ class MCPServerAndBenchmarkTests(unittest.TestCase):
         self.assertEqual(len(p_txt["compatibility"]["unmapped_text_spans"]), 1)
         self.assertIn("cash sweep", p_txt["compatibility"]["unmapped_text_spans"][0]["quote"])
 
+    def test_schema_driven_custom_edges_and_sparse_dual_transpose(self) -> None:
+        from contextlib import closing
+        import relate
+        from structmem.orthogonal import StateFlowWorkbench
+
+        svc_pd = StructMemService(":memory:", mechanism_pack="project-decisions")
+        self.addCleanup(svc_pd.close)
+
+        # 1. Custom edge types via upsert_edge() + domain-neutral ui_schema on external .rl
+        with tempfile.TemporaryDirectory() as tmp:
+            ext_path = Path(tmp) / "svc.rl"
+            with closing(relate.connect(str(ext_path))) as conn:
+                conn.execute("CREATE (a:Service {name:'api'}), (b:Service {name:'db'}) CREATE (a)-[:CALLS]->(b)")
+            wb = StateFlowWorkbench()
+            wb.import_rl_bytes(ext_path.read_bytes(), "svc.rl")
+            wb.upsert_edge({"from": "db", "to": "api", "type": "DEPENDS_ON", "quote": "db triggers webhook"})
+            proj = wb.project_onto_rules(svc_pd.store)
+            self.assertEqual(proj["ui_schema"]["node_field_1"], "Attr 1")
+            self.assertIn("CALLS", proj["ui_schema"]["relation_types"])
+            self.assertIn("DEPENDS_ON", proj["ui_schema"]["relation_types"])
+            self.assertEqual(len(proj["topology"]["cycles"]), 1)
+
+            # Verify ui_schema_json round-trips cleanly inside exported flow.rl
+            rt_path = Path(tmp) / "rt_flow.rl"
+            rt_path.write_bytes(wb.export_flow_rl_bytes())
+            with closing(relate.connect(str(rt_path), read_only=True)) as conn:
+                gm = conn.execute("MATCH (g:GraphManifest) RETURN g.ui_schema_json AS ui").fetchall()
+                self.assertEqual(len(gm), 1)
+                self.assertIn("DEPENDS_ON", gm[0]["ui"])
+
+        # 2. Sparse bidirectional transpose: small flow.rl -> Axis Y (with reverse_anchors_json)
+        #    ⊗ larger rules.rl -> Axis X (exact hits + cycle kept; >6 unmapped fallback hidden on 3D sphere!)
+        wb_case = StateFlowWorkbench({
+            "name": "Two-Chain Case",
+            "nodes": [
+                {"id": "HubE", "label": "Hub E", "kind": "Entity", "anchor_mechanism": "B21"},
+                {"id": "OpA", "label": "Op A", "kind": "Entity", "anchor_mechanism": "B38"},
+                {"id": "Chain_1", "label": "Chain 1", "kind": "Stream", "anchor_mechanism": "B21"},
+                {"id": "Chain_2", "label": "Chain 2", "kind": "Stream", "anchor_mechanism": "B38"},
+            ],
+            "edges": [
+                {"id": "e1", "from": "HubE", "to": "OpA", "type": "PAYS", "stream_id": "Chain_1", "quote": "Chain 1 transfer"},
+                {"id": "e2", "from": "OpA", "to": "HubE", "type": "SWEEPS_CASH_TO", "stream_id": "Chain_2", "quote": "Chain 2 sweep"},
+            ],
+            "evidence": [],
+        })
+        dual_y_bytes, meta = StateFlowWorkbench.transpose_to_rules_rl_bytes(
+            wb_case.export_flow_rl_bytes(), "two_chain_case.rl"
+        )
+        self.assertTrue(meta["transposed"])
+        self.assertEqual(meta["mechanism_count"], 4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            y_path = Path(tmp) / "dual_y.rl"
+            y_path.write_bytes(dual_y_bytes)
+            svc_dual_y = StructMemService(str(y_path), mechanism_pack=None)
+            self.addCleanup(svc_dual_y.close)
+
+            # Build a 12-mechanism rules.rl (2 matching B21/B38 + 10 unmatched M1..M10 with a cycle M1<->M2)
+            big_x_path = Path(tmp) / "big_rules.rl"
+            with closing(relate.connect(str(big_x_path))) as conn:
+                conn.execute("CREATE (:MechanismPack {id: 'big-rules', version: '1.0'})")
+                for mid in ["B21", "B38", *[f"M{i}" for i in range(1, 11)]]:
+                    conn.execute(
+                        "CREATE (:Mechanism {id: $id, name: $id, summary: 'mech', domain_id: 'D1', domain_name: 'Dom', "
+                        "required_evidence_json: '[]', route_groups_json: '[]', assessor: ''})",
+                        {"id": mid},
+                    )
+                conn.execute(
+                    "MATCH (a:Mechanism {id:'M1'}), (b:Mechanism {id:'M2'}) "
+                    "CREATE (a)-[:EVOLVES_TO {prob:0.8, condition_id:'c1', trigger:'loop1'}]->(b) "
+                    "CREATE (b)-[:EVOLVES_TO {prob:0.8, condition_id:'c2', trigger:'loop2'}]->(a)"
+                )
+
+            wb_rev = StateFlowWorkbench()
+            imp_x = wb_rev.import_rl_bytes(big_x_path.read_bytes(), "big_rules.rl", force_axis="x")
+            self.assertEqual(imp_x["imported_role"], "transposed_rules_to_flow")
+            self.assertTrue(imp_x["transposed"])
+
+            proj_rev = wb_rev.project_onto_rules(svc_dual_y.store)
+            self.assertEqual(proj_rev["compatibility"]["exact_anchor_count"], 3)  # B21, B38, + B38-anchored cycle
+            self.assertEqual(proj_rev["summary"]["cycle_count"], 1)
+            ov = proj_rev["sphere_overlay"]
+            self.assertEqual(ov["exact_satellite_count"], 3)
+            self.assertEqual(ov["hidden_fallback_count"], 10)
+            sat_map = {s["id"]: (s["anchor_mechanism"], s["anchor_match"]) for s in ov["satellites"]}
+            self.assertEqual(sat_map["B21"], ("Chain_1", "exact"))
+            self.assertEqual(sat_map["B38"], ("Chain_2", "exact"))
+            self.assertEqual(len(ov["satellites"]), 3)  # 2 exact mechanisms + 1 real cycle, 0 clutter!
+
 
 if __name__ == "__main__":
     unittest.main()

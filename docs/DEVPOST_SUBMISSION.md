@@ -44,7 +44,7 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ## How We Built It
 - **Storage & Query Engine**: Embedded **Neo4j Relate (`relate-db==1.5.0`)** using Cypher 25 variable-length path matching (`*2..6`), `CONTROLS*1..4` reachability, transactional upserts, per-user/per-pack isolation, and persisted `relate.Vector` (`FLOAT32` cosine similarity + graph traversal in one query).
 - **Verification & Guardrails**: Every extracted fact, stream, entity relation, and reviewer observation is gated by strict verbatim substring verification (`quote in text`), directional payer-vs-payee checks, and security-instrument grounding (zero hallucinated triggers). Quantitative axioms (`B75`, `B76`, `B78`) run exact rational verification with optional local **Lean 4** compilation.
-- **Evaluation & Real Corpus**: Verified against **6 public procurement / US FAR & SEC clauses** (`eval_real_cases.py`), **7 signed SEC EDGAR contracts** from CUAD v1 (DOI `10.5281/zenodo.4595826`, CC BY 4.0) in a transparent **3-arm retrieval ablation** (`pure_flat` TF-IDF vs. `flat` with shared rules vs. `graph` directed Relate traversal), **18 paraphrase/counterfactual variants**, and **73 unit tests**.
+- **Evaluation & Real Corpus**: Verified against **6 public procurement / US FAR & SEC clauses** (`eval_real_cases.py`), **7 signed SEC EDGAR contracts** from CUAD v1 (DOI `10.5281/zenodo.4595826`, CC BY 4.0) in a transparent **3-arm retrieval ablation** (`pure_flat` TF-IDF vs. `flat` with shared rules vs. `graph` directed Relate traversal), **18 paraphrase/counterfactual variants**, and **78 unit tests**.
 
 ---
 
@@ -57,8 +57,8 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ---
 
 ## Accomplishments That We're Proud Of
-- **77 / 77 unit tests passing**, 100% offline & zero API keys required (with optional BYOK LLM verified on live DeepSeek Flash and optional local Lean 4).
-- **Self-Describing `:GraphManifest` & L0–L3 Graceful Degradation**: Every exported `.rl` embeds a versioned `:GraphManifest` (`role`, `capabilities`, `cycle_edge_types`, `provides_anchors`) with live Cypher drift verification. Mismatched packs degrade transparently from **`L3_EXACT`** → **`L2_PARTIAL_FALLBACK`** (explicit unmapped anchors + Top-3 unverified semantic proposals) → **`L1_TOPOLOGY_ONLY`** (imports ANY alien external `.rl`—e.g. microservice `(:Service)-[:CALLS]->(:Service)` cycles—preserving custom labels/edges with hubs and min-cut cycle breakers) → **`L0_EMPTY`**, plus an unrecognized-text signal radar so high-risk clauses never disappear silently.
+- **78 / 78 unit tests passing**, 100% offline & zero API keys required (with optional BYOK LLM verified on live DeepSeek Flash and optional local Lean 4).
+- **Self-Describing `:GraphManifest`, Schema-Driven UI & Sparse Dual Transpose (`L0–L3`)**: Every exported `.rl` embeds a versioned `:GraphManifest` (`role`, `capabilities`, `cycle_edge_types`, `provides_anchors`, `ui_schema_json`) with live Cypher drift verification. The Workbench authoring form adapts dynamically to any loaded `.rl`'s schema and custom edge types (e.g., `CALLS`, `DEPENDS_ON`), degrades transparently from **`L3_EXACT`** → **`L2_PARTIAL_FALLBACK`** → **`L1_TOPOLOGY_ONLY`** → **`L0_EMPTY`**, and supports **sparse bidirectional Axis X ↔ Axis Y transpose** (`Transpose → Axis X` / `Transpose → Axis Y`) with preserved `reverse_anchors_json` and a 3D sphere clutter cap so large rule packs project cleanly onto smaller instance graphs.
 - **3-Arm Structural & Orthogonal Benchmark (`eval_orthogonal_benchmark.py`, 12 deterministic tasks)**:
   - `flat_contract_rules` (shared rules, contract level): **`2 / 12`** (`0/4` multi-stream isolation, `2/4` entity broadcast, `0/2` cross-contract cycles, `0/2` figure-8 dual loops).
   - `flat_independent_rows` (per-stream flat table, no graph topology): **`4 / 12`** (`4/4` multi-stream isolation, `0/4` entity broadcast, `0/2` cross-contract cycles, `0/2` figure-8 dual loops).
@@ -78,9 +78,9 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ---
 
 ## What's Next
-- **Dual / Transpose `.rl` Lens & Invertible Anchor Maps**: Mount the same `.rl` graph symmetrically on either Axis X or Axis Y via a zero-copy shadow lens (`source_sha256` + role/edge mapping) backed by bidirectional anchor indexes—so high-scale rule packs and small instance graphs can invert cleanly without visual crowding or mutating original `.rl` files.
 - **Higher-Order Orthogonal Axes**: Compose a 3rd `.rl` axis (`timeline.rl` or `ownership.rl`) with lazy sparse projection so only active subgraphs materialize.
 - **Interactive Entity Alias Resolver**: Human-in-the-loop cross-document canonicalization backed by Relate vector similarity and persisted sidecar adapter recipes.
+- **Shared Multi-Writer Sync**: Optional server-backed sync layer for multi-reviewer team workflows while preserving single-file `.rl` offline portability.
 
 ---
 

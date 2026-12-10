@@ -89,6 +89,65 @@ def _is_elementary(nodes: list[str]) -> bool:
     return len(set(core)) == len(core)
 
 
+def _default_ui_schema(
+    graph_role: str,
+    edge_types: list[str] | set[str] | tuple[str, ...] = (),
+    custom_schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Schema-driven UI field metadata stored in :GraphManifest so external .rl graphs stay domain-neutral."""
+    is_generic = graph_role in ("generic_external_graph", "transposed_rules_to_flow")
+    if is_generic:
+        schema: dict[str, Any] = {
+            "node_field_1": "Attr 1",
+            "node_field_1_placeholder": "optional attribute",
+            "node_field_2": "Attr 2",
+            "node_field_2_placeholder": "optional group/domain",
+            "doc_label": "Source ID",
+            "doc_placeholder": "source-graph",
+            "stream_label": "Group / Lane",
+            "stream_placeholder": "optional group",
+            "quote_label": "Edge Note / Trigger",
+            "quote_placeholder": "Edge description or transition trigger",
+        }
+    else:
+        schema = {
+            "node_field_1": "Amount",
+            "node_field_1_placeholder": "$12,000",
+            "node_field_2": "Period",
+            "node_field_2_placeholder": "May",
+            "doc_label": "Doc ID",
+            "doc_placeholder": "live-doc",
+            "stream_label": "Stream ID",
+            "stream_placeholder": "optional (e.g. C1)",
+            "quote_label": "Verbatim Quote",
+            "quote_placeholder": "Exact clause or state-transition trigger",
+        }
+    if isinstance(custom_schema, dict):
+        for k in list(schema.keys()):
+            val = custom_schema.get(k)
+            if isinstance(val, str) and val.strip():
+                schema[k] = val.strip()[:60]
+    custom_rel_list = sorted({
+        str(t).strip().upper()
+        for t in edge_types
+        if isinstance(t, str) and _CUSTOM_REL_RE.match(str(t).strip().upper()) and str(t).strip().upper() != "DISABLED_FLOW_EDGE"
+    })
+    std_rels = ["PAYS", "SUBCONTRACTS_TO", "SWEEPS_CASH_TO", "CONTROLS", "OWES_REFUND", "TRANSITIONS_TO"]
+    if is_generic:
+        ordered = list(dict.fromkeys([*custom_rel_list, *std_rels]))
+    else:
+        ordered = list(dict.fromkeys([*std_rels, *custom_rel_list]))
+    if isinstance(custom_schema, dict) and isinstance(custom_schema.get("relation_types"), list):
+        extra_custom = [
+            str(t).strip().upper()
+            for t in custom_schema["relation_types"]
+            if isinstance(t, str) and _CUSTOM_REL_RE.match(str(t).strip().upper()) and str(t).strip().upper() != "DISABLED_FLOW_EDGE"
+        ]
+        ordered = list(dict.fromkeys([*extra_custom, *ordered]))
+    schema["relation_types"] = ordered
+    return schema
+
+
 # ---------------------------------------------------------------------------
 # Built-in presets for live authoring & immediate verification
 # ---------------------------------------------------------------------------
@@ -386,10 +445,12 @@ class StateFlowWorkbench:
             })
 
         unrec_edges = sorted(set(raw.get("unrecognized_edge_types") or ()) | custom_edge_types)
+        role = str(raw.get("graph_role") or "state_flow").strip()
+        raw_ui_schema = raw.get("ui_schema") if isinstance(raw.get("ui_schema"), dict) else None
         return {
             "name": str(raw.get("name") or "Live State-Transition Graph").strip(),
             "description": str(raw.get("description") or "").strip(),
-            "graph_role": str(raw.get("graph_role") or "state_flow").strip(),
+            "graph_role": role,
             "updated_at": str(raw.get("updated_at") or _utc_now()),
             "nodes": nodes,
             "edges": edges,
@@ -398,6 +459,7 @@ class StateFlowWorkbench:
             "unrecognized_edge_types": unrec_edges,
             "manifest_warnings": list(raw.get("manifest_warnings") or []),
             "unmapped_text_spans": list(raw.get("unmapped_text_spans") or []),
+            "ui_schema": _default_ui_schema(role, unrec_edges, raw_ui_schema),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -686,9 +748,19 @@ class StateFlowWorkbench:
         node_ids = {n["id"] for n in self._state["nodes"]}
         if src not in node_ids or dst not in node_ids:
             raise ValueError("Both 'from' and 'to' must reference existing nodes.")
-        etype = str(payload.get("type") or "PAYS").strip().upper()
+        etype = re.sub(r"[^A-Za-z0-9_]", "_", str(payload.get("type") or "PAYS").strip().upper())
         if etype not in FLOW_EDGE_TYPES:
-            raise ValueError(f"Unsupported edge type: {etype}")
+            if not _CUSTOM_REL_RE.match(etype) or etype == "DISABLED_FLOW_EDGE":
+                raise ValueError(
+                    f"Unsupported edge type: {etype} (use uppercase letters/digits/underscores, e.g. PAYS or CALLS)."
+                )
+            unrec = sorted(set(self._state.get("unrecognized_edge_types") or ()) | {etype})
+            self._state["unrecognized_edge_types"] = unrec
+            self._state["ui_schema"] = _default_ui_schema(
+                self._state.get("graph_role") or "state_flow",
+                unrec,
+                self._state.get("ui_schema"),
+            )
         eid = _clean_id(payload.get("id", ""), f"e{len(self._state['edges']) + 1}")
         edge = {
             "id": eid,
@@ -764,6 +836,7 @@ class StateFlowWorkbench:
         custom_rels = sorted(set(self._state.get("unrecognized_edge_types") or ()))
         cycle_rels = sorted(CYCLE_EDGE_TYPES | {"TRANSITIONS_TO"} | set(custom_rels))
         role = self._state.get("graph_role") or "state_flow"
+        ui_schema = _default_ui_schema(role, custom_rels, self._state.get("ui_schema"))
         with closing(relate.connect(db_path)) as conn:
             conn.execute(
                 """
@@ -777,6 +850,7 @@ class StateFlowWorkbench:
                     cycle_edge_types_json: $cycle_rels,
                     broadcast_edge_types_json: $bcast_rels,
                     provides_anchors_json: $anchors,
+                    ui_schema_json: $ui_schema,
                     updated_at: $updated_at
                 })
                 """,
@@ -788,6 +862,7 @@ class StateFlowWorkbench:
                     "cycle_rels": json.dumps(cycle_rels),
                     "bcast_rels": json.dumps(["CONTROLS"]),
                     "anchors": json.dumps(anchors),
+                    "ui_schema": json.dumps(ui_schema, ensure_ascii=False),
                     "updated_at": self._state["updated_at"],
                 },
             )
@@ -1133,6 +1208,34 @@ class StateFlowWorkbench:
         default_anchor = "B37a" if "B37a" in mech_ids else (all_rules[0]["from_id"] if all_rules else (mechanisms[0]["id"] if mechanisms else ""))
         loop_anchor = "B38" if "B38" in mech_ids else default_anchor
 
+        # Read optional reverse_anchors_json on Axis Y mechanisms (populated when a flow.rl is transposed onto Axis Y)
+        raw_rev = rules_store._rows("MATCH (m:Mechanism) RETURN m.id AS id, properties(m) AS props")
+        reverse_anchor_map: dict[str, str] = {}
+        for row in sorted(
+            raw_rev,
+            key=lambda r: (
+                0
+                if any(
+                    k in str((r.get("props") or {}).get("domain_name", ""))
+                    for k in ("Stream", "State")
+                )
+                else 1,
+                str(r.get("id") or ""),
+            ),
+        ):
+            props = row.get("props") or {}
+            ra_raw = props.get("reverse_anchors_json")
+            if not ra_raw:
+                continue
+            try:
+                ra_list = json.loads(ra_raw) if isinstance(ra_raw, str) else list(ra_raw)
+            except Exception:
+                ra_list = []
+            for tok in ra_list:
+                t = str(tok or "").strip()
+                if t and t not in reverse_anchor_map:
+                    reverse_anchor_map[t] = row["id"]
+
         # Build Axis X Instance Units (Streams + Detected Cycles + Explicit State Nodes)
         units: list[dict[str, Any]] = []
         unmapped_anchors: list[dict[str, Any]] = []
@@ -1142,8 +1245,11 @@ class StateFlowWorkbench:
 
         def _bind_anchor(requested: str, fallback: str, uid: str, label: str) -> tuple[str, str]:
             req = (requested or "").strip()
-            if not is_generic_external and req and req in mech_ids:
-                return req, "exact"
+            if not is_generic_external and req:
+                if req in mech_ids:
+                    return req, "exact"
+                if req in reverse_anchor_map and reverse_anchor_map[req] in mech_ids:
+                    return reverse_anchor_map[req], "exact"
             if req:
                 unmapped_anchors.append({"unit_id": uid, "label": label, "requested_anchor": req})
             return fallback, "fallback"
@@ -1528,16 +1634,32 @@ class StateFlowWorkbench:
             b["tag"] = " ".join(parts)
 
         # Build orbital satellites on the 3D sphere (r = 1.18 above anchored mechanism)
+        # Sparse 3D projection: ALWAYS render all exact-match + Cycle satellites; cap crowded unmapped fallback
+        # satellites (> 6 per anchor) so asymmetric large-onto-small transposes never clutter the 3D sphere!
         by_anchor: dict[str, list[dict[str, Any]]] = {}
         for u in units:
             by_anchor.setdefault(u["anchor_mechanism"], []).append(u)
 
         satellites: list[dict[str, Any]] = []
         fiber_edges: list[dict[str, Any]] = []
+        hidden_fallback_count = 0
+        exact_satellite_count = 0
+        fallback_satellite_count = 0
         for anc, group in by_anchor.items():
             if anc not in mech_ids:
                 continue
-            for idx, u in enumerate(group):
+            priority_group = [u for u in group if u.get("anchor_match") == "exact" or u.get("unit_kind") == "Cycle"]
+            fallback_group = [u for u in group if u.get("anchor_match") != "exact" and u.get("unit_kind") != "Cycle"]
+            if len(fallback_group) > 6:
+                hidden_fallback_count += len(fallback_group)
+                visible_group = priority_group
+            else:
+                visible_group = [*priority_group, *fallback_group]
+            for idx, u in enumerate(visible_group):
+                if u.get("anchor_match") == "exact":
+                    exact_satellite_count += 1
+                else:
+                    fallback_satellite_count += 1
                 u_cells = [c for c in cells if c["unit_id"] == u["unit_id"]]
                 states = {c["state"] for c in u_cells}
                 if "CYCLE_ALERT" in states:
@@ -1561,7 +1683,7 @@ class StateFlowWorkbench:
                     "anchor_match": u.get("anchor_match", "exact"),
                     "state": u_state,
                     "orbit_index": idx,
-                    "orbit_total": len(group),
+                    "orbit_total": len(visible_group),
                     "route": u.get("route", ""),
                     "cells": [
                         {"rule": f"{c['rule_from']} → {c['rule_to']}", "state": c["state"], "verdict": c["verdict"], "reason": c["reason"]}
@@ -1599,6 +1721,7 @@ class StateFlowWorkbench:
         compatibility = {
             "level": compat_level,
             "manifest_role": self._state.get("graph_role") or "state_flow",
+            "exact_anchor_count": sum(1 for u in units if u.get("anchor_match") == "exact"),
             "unmapped_anchors": unmapped_anchors,
             "proposed_mappings": proposed_mappings,
             "unrecognized_edge_types": list(self._state.get("unrecognized_edge_types") or []),
@@ -1609,9 +1732,16 @@ class StateFlowWorkbench:
             "cycle_breaking_edges": topo.get("cycle_breaking_edges") or [],
         }
 
+        ui_schema = _default_ui_schema(
+            self._state.get("graph_role") or "state_flow",
+            [*(self._state.get("unrecognized_edge_types") or ()), *(e["type"] for e in self._state["edges"])],
+            self._state.get("ui_schema"),
+        )
+
         return {
             "flow": self.snapshot(),
             "rules_pack": dict(rules_store.pack),
+            "ui_schema": ui_schema,
             "topology": topo,
             "entity_reachability": entity_reach,
             "compatibility": compatibility,
@@ -1645,6 +1775,9 @@ class StateFlowWorkbench:
                 "mechanism_badges": mechanism_badges,
                 "satellites": satellites,
                 "fiber_edges": fiber_edges,
+                "exact_satellite_count": exact_satellite_count,
+                "fallback_satellite_count": fallback_satellite_count,
+                "hidden_fallback_count": hidden_fallback_count,
             },
         }
 
@@ -1666,7 +1799,8 @@ class StateFlowWorkbench:
         mechs = rules_store._rows(
             "MATCH (m:Mechanism) RETURN m.id AS id, m.name AS name, m.summary AS summary, "
             "m.domain_id AS domain_id, m.domain_name AS domain_name, "
-            "m.required_evidence_json AS req_json, m.route_groups_json AS route_json, m.assessor AS assessor"
+            "m.required_evidence_json AS req_json, m.route_groups_json AS route_json, m.assessor AS assessor, "
+            "properties(m) AS props"
         )
         axioms = rules_store._rows(
             "MATCH (a:Axiom)-[:VERIFIES]->(m:Mechanism) "
@@ -1720,6 +1854,8 @@ class StateFlowWorkbench:
             {"pid": pack.get("id", "rules"), "ver": pack.get("version", "1.0"), "role": graph_role},
         )
         for m in mechs:
+            props = m.get("props") or {}
+            rev_json = props.get("reverse_anchors_json") or "[]"
             conn.execute(
                 """
                 CREATE (:Mechanism {
@@ -1727,7 +1863,8 @@ class StateFlowWorkbench:
                     domain_id: $domain_id, domain_name: $domain_name,
                     required_evidence_json: $req_json,
                     route_groups_json: $route_json,
-                    assessor: $assessor
+                    assessor: $assessor,
+                    reverse_anchors_json: $rev_json
                 })
                 """,
                 {
@@ -1739,6 +1876,7 @@ class StateFlowWorkbench:
                     "req_json": m["req_json"] or "[]",
                     "route_json": m["route_json"] or "[]",
                     "assessor": m["assessor"] or "",
+                    "rev_json": rev_json if isinstance(rev_json, str) else json.dumps(rev_json),
                 },
             )
         for e in rules_store._rows(
@@ -1922,15 +2060,240 @@ class StateFlowWorkbench:
             return Path(path).read_bytes()
 
     # -----------------------------------------------------------------------
-    # Live `.rl` Import (auto-detects state_flow, mechanism_rules, or orthogonal_product)
+    # Dual Transpose & Live `.rl` Import (supports Axis X <-> Axis Y role swap!)
     # -----------------------------------------------------------------------
 
-    def import_rl_bytes(self, raw_bytes: bytes, filename: str = "imported.rl") -> dict[str, Any]:
-        """Inspect and load a binary Neo4j Relate `.rl` file (with GraphManifest & L1 generic fallback)."""
+    @staticmethod
+    def transpose_to_rules_rl_bytes(raw_bytes: bytes, filename: str = "flow.rl") -> tuple[bytes, dict[str, Any]]:
+        """Transpose ANY `flow.rl` or external `.rl` into a valid Axis Y `rules.rl` shadow pack.
+
+        Preserves `reverse_anchors_json` on every transposed `:Mechanism` and materializes
+        `Stream -[:EVOLVES_TO]-> Entity` incidence edges so sparse reverse projection
+        (`BigRules.rl` on Axis X ⊗ `CaseFlow.rl` on Axis Y) hits exact reverse anchors cleanly.
+        """
+        if not raw_bytes or len(raw_bytes) < 16:
+            raise ValueError("Uploaded file is empty or not a valid .rl database.")
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = os.path.join(tmp, "source.rl")
+            dst_path = os.path.join(tmp, "transposed_rules.rl")
+            Path(src_path).write_bytes(raw_bytes)
+            with closing(relate.connect(src_path, read_only=True)) as src_conn:
+                flow_nodes = src_conn.execute(
+                    """
+                    MATCH (n:FlowNode)
+                    RETURN n.id AS id, n.label AS label, n.kind AS kind,
+                           n.route AS route, n.anchor_mechanism AS anchor
+                    """
+                ).fetchall()
+                mech_rows = src_conn.execute("MATCH (m:Mechanism) RETURN count(m) AS n").fetchall()
+                mech_count = int(mech_rows[0]["n"]) if mech_rows else 0
+                if not flow_nodes and mech_count > 0:
+                    pack_rows = src_conn.execute("MATCH (p:MechanismPack) RETURN p.id AS id").fetchall()
+                    pid = pack_rows[0]["id"] if pack_rows else Path(filename).stem
+                    return raw_bytes, {"pack_id": pid, "mechanism_count": mech_count, "transposed": False}
+
+                mechs_out: list[dict[str, Any]] = []
+                edges_out: list[dict[str, Any]] = []
+                stream_ids: set[str] = set()
+                if flow_nodes:
+                    kind_domain = {"Entity": ("D1", "Entity"), "Stream": ("D2", "Stream"), "State": ("D3", "State")}
+                    for r in flow_nodes:
+                        nid = str(r["id"])
+                        kind = str(r["kind"] or "Entity")
+                        if kind == "Stream":
+                            stream_ids.add(nid)
+                        did, dname = kind_domain.get(kind, ("D1", kind))
+                        anc = str(r["anchor"] or "").strip()
+                        rev_anchors = [anc] if anc else []
+                        route_str = str(r["route"] or "").strip()
+                        summary = f"Transposed {kind} node from {filename}." + (f" Route: {route_str}" if route_str else "")
+                        mechs_out.append({
+                            "id": nid,
+                            "name": str(r["label"] or nid),
+                            "summary": summary,
+                            "domain_id": did,
+                            "domain_name": dname,
+                            "reverse_anchors_json": json.dumps(rev_anchors),
+                        })
+                    rel_rows = src_conn.execute(
+                        """
+                        MATCH (a:FlowNode)-[r]->(b:FlowNode)
+                        RETURN a.id AS src, b.id AS dst, type(r) AS rel_type,
+                               r.stream_id AS stream_id, r.quote AS quote, r.enabled AS enabled
+                        """
+                    ).fetchall()
+                    seen_pairs: set[tuple[str, str]] = set()
+                    for idx, r in enumerate(rel_rows, 1):
+                        if str(r["rel_type"]) == "DISABLED_FLOW_EDGE" or r["enabled"] == 0:
+                            continue
+                        s, d = str(r["src"]), str(r["dst"])
+                        rel_t = str(r["rel_type"] or "LINKS_TO")
+                        q = str(r["quote"] or f"{s} -[{rel_t}]-> {d}")
+                        if s != d and (s, d) not in seen_pairs:
+                            seen_pairs.add((s, d))
+                            edges_out.append({
+                                "src": s,
+                                "dst": d,
+                                "cid": _clean_id(f"dual_{rel_t}_{s}_{d}", f"dual_{idx}"),
+                                "trig": f"[{rel_t}] {q}",
+                                "note": f"Transposed from {filename} ({rel_t})",
+                            })
+                        sid = str(r["stream_id"] or "").strip()
+                        if sid and sid in stream_ids:
+                            for endpoint in (s, d):
+                                if sid != endpoint and (sid, endpoint) not in seen_pairs:
+                                    seen_pairs.add((sid, endpoint))
+                                    edges_out.append({
+                                        "src": sid,
+                                        "dst": endpoint,
+                                        "cid": _clean_id(f"dual_stream_{sid}_{endpoint}", f"dual_s_{idx}"),
+                                        "trig": f"[{sid} incidence via {rel_t}] {q}",
+                                        "note": f"Stream-to-entity incidence transposed from {filename}",
+                                    })
+                else:
+                    # Generic external .rl graph -> Axis Y MechanismPack
+                    all_nodes = src_conn.execute(
+                        "MATCH (n) RETURN elementId(n) AS eid, labels(n) AS lbls, properties(n) AS props"
+                    ).fetchall()
+                    if not all_nodes:
+                        raise ValueError("L0_EMPTY: This .rl file contains 0 nodes.")
+                    eid_to_nid: dict[str, str] = {}
+                    dom_ids: dict[str, str] = {}
+                    for idx, row in enumerate(all_nodes, 1):
+                        lbls = [str(l) for l in (row["lbls"] or [])]
+                        if set(lbls) <= {"GraphManifest", "FlowMeta"}:
+                            continue
+                        props = dict(row["props"] or {})
+                        raw_name = str(props.get("id") or props.get("name") or props.get("title") or props.get("label") or f"N{idx}")
+                        nid = _clean_id(raw_name, f"N{idx}")
+                        existing = {m["id"] for m in mechs_out}
+                        suf = 2
+                        while nid in existing:
+                            nid = f"{nid[:72]}_{suf}"
+                            suf += 1
+                        eid_to_nid[str(row["eid"])] = nid
+                        dname = lbls[0] if lbls else "Node"
+                        did = dom_ids.setdefault(dname, f"D{len(dom_ids) + 1}")
+                        mechs_out.append({
+                            "id": nid,
+                            "name": raw_name,
+                            "summary": f"Transposed {dname} node from external {filename}.",
+                            "domain_id": did,
+                            "domain_name": dname,
+                            "reverse_anchors_json": "[]",
+                        })
+                    all_rels = src_conn.execute(
+                        "MATCH (a)-[r]->(b) RETURN elementId(a) AS s, type(r) AS t, elementId(b) AS d, properties(r) AS props"
+                    ).fetchall()
+                    seen_pairs = set()
+                    for idx, row in enumerate(all_rels, 1):
+                        s = eid_to_nid.get(str(row["s"]), "")
+                        d = eid_to_nid.get(str(row["d"]), "")
+                        if not s or not d or s == d or (s, d) in seen_pairs:
+                            continue
+                        seen_pairs.add((s, d))
+                        rt = str(row["t"] or "LINKS_TO")
+                        edges_out.append({
+                            "src": s,
+                            "dst": d,
+                            "cid": _clean_id(f"dual_{rt}_{s}_{d}", f"dual_{idx}"),
+                            "trig": f"[{rt}] {s} -> {d}",
+                            "note": f"Transposed from external {filename}",
+                        })
+
+            if not mechs_out:
+                raise ValueError("No nodes available to transpose onto Axis Y.")
+            pack_id = _clean_id(f"dual-{Path(filename).stem}", "dual-pack")
+            with closing(relate.connect(dst_path)) as dst_conn:
+                dst_conn.execute(
+                    """
+                    CREATE (:GraphManifest {
+                        id: 'manifest',
+                        schema_version: $sv,
+                        role: 'mechanism_rules',
+                        domain: $pid,
+                        name: $pid,
+                        capabilities_json: '["evolution_rules","transposed_dual_axis"]',
+                        cycle_edge_types_json: '["EVOLVES_TO"]',
+                        broadcast_edge_types_json: '[]',
+                        provides_anchors_json: $anchors,
+                        updated_at: $updated_at
+                    })
+                    """,
+                    {
+                        "sv": MANIFEST_SCHEMA_VERSION,
+                        "pid": pack_id,
+                        "anchors": json.dumps(sorted(m["id"] for m in mechs_out)),
+                        "updated_at": _utc_now(),
+                    },
+                )
+                dst_conn.execute(
+                    "CREATE (:MechanismPack {id: $pid, version: '1.0-dual', graph_role: 'mechanism_rules'})",
+                    {"pid": pack_id},
+                )
+                for m in mechs_out:
+                    dst_conn.execute(
+                        """
+                        CREATE (:Mechanism {
+                            id: $id, name: $name, summary: $summary,
+                            domain_id: $domain_id, domain_name: $domain_name,
+                            required_evidence_json: '[]',
+                            route_groups_json: '[]',
+                            assessor: '',
+                            reverse_anchors_json: $rev_json
+                        })
+                        """,
+                        {
+                            "id": m["id"],
+                            "name": m["name"],
+                            "summary": m["summary"],
+                            "domain_id": m["domain_id"],
+                            "domain_name": m["domain_name"],
+                            "rev_json": m["reverse_anchors_json"],
+                        },
+                    )
+                for e in edges_out:
+                    dst_conn.execute(
+                        """
+                        MATCH (a:Mechanism {id: $src}), (b:Mechanism {id: $dst})
+                        CREATE (a)-[:EVOLVES_TO {
+                            prob: 0.7, condition_id: $cid, trigger: $trig,
+                            evidence_note: $note, contract_json: $cj
+                        }]->(b)
+                        """,
+                        {
+                            "src": e["src"],
+                            "dst": e["dst"],
+                            "cid": e["cid"],
+                            "trig": e["trig"],
+                            "note": e["note"],
+                            "cj": json.dumps({
+                                "confirm_if": e["trig"],
+                                "prune_if": f"Transition {e['src']} -> {e['dst']} is absent or severed.",
+                                "required_artifact": e["note"],
+                            }),
+                        },
+                    )
+            return Path(dst_path).read_bytes(), {
+                "pack_id": pack_id,
+                "mechanism_count": len(mechs_out),
+                "edge_count": len(edges_out),
+                "transposed": True,
+            }
+
+    def import_rl_bytes(
+        self,
+        raw_bytes: bytes,
+        filename: str = "imported.rl",
+        *,
+        force_axis: str | None = None,
+    ) -> dict[str, Any]:
+        """Inspect and load a binary Neo4j Relate `.rl` file (with GraphManifest, L1 fallback & dual transpose)."""
         if not raw_bytes or len(raw_bytes) < 16:
             raise ValueError("Uploaded file is empty or not a valid .rl database.")
         manifest_warnings: list[str] = []
         manifest_info: dict[str, Any] = {}
+        manifest_ui_schema: dict[str, Any] | None = None
         unrecognized_labels: set[str] = set()
         unrecognized_edge_types: set[str] = set()
         with tempfile.TemporaryDirectory() as tmp:
@@ -1938,26 +2301,30 @@ class StateFlowWorkbench:
             Path(path).write_bytes(raw_bytes)
             try:
                 with closing(relate.connect(path, read_only=True)) as conn:
-                    # 1. Read optional GraphManifest (check version & content drift against real Cypher counts!)
+                    # 1. Read optional GraphManifest (via properties(g) so newer/older fields never break Cypher)
                     gm_rows = conn.execute(
-                        """
-                        MATCH (g:GraphManifest)
-                        RETURN g.schema_version AS sv, g.role AS role, g.domain AS domain,
-                               g.name AS name, g.capabilities_json AS caps
-                        """
+                        "MATCH (g:GraphManifest) RETURN properties(g) AS props"
                     ).fetchall()
                     if gm_rows:
-                        gm = gm_rows[0]
+                        gp = dict(gm_rows[0]["props"] or {})
                         manifest_info = {
-                            "schema_version": gm["sv"] or "",
-                            "role": gm["role"] or "",
-                            "domain": gm["domain"] or "",
-                            "name": gm["name"] or "",
+                            "schema_version": str(gp.get("schema_version") or ""),
+                            "role": str(gp.get("role") or ""),
+                            "domain": str(gp.get("domain") or ""),
+                            "name": str(gp.get("name") or ""),
                         }
-                        if gm["sv"] and gm["sv"] != MANIFEST_SCHEMA_VERSION:
+                        if manifest_info["schema_version"] and manifest_info["schema_version"] != MANIFEST_SCHEMA_VERSION:
                             manifest_warnings.append(
-                                f"Unrecognized GraphManifest schema_version '{gm['sv']}' (expected '{MANIFEST_SCHEMA_VERSION}'); verified via live Cypher."
+                                f"Unrecognized GraphManifest schema_version '{manifest_info['schema_version']}' (expected '{MANIFEST_SCHEMA_VERSION}'); verified via live Cypher."
                             )
+                        ui_raw = gp.get("ui_schema_json")
+                        if isinstance(ui_raw, str) and ui_raw.strip():
+                            try:
+                                parsed_ui = json.loads(ui_raw)
+                                if isinstance(parsed_ui, dict):
+                                    manifest_ui_schema = parsed_ui
+                            except Exception:
+                                pass
 
                     flow_nodes = conn.execute(
                         """
@@ -1981,6 +2348,74 @@ class StateFlowWorkbench:
 
                     if not flow_nodes:
                         if mech_count > 0:
+                            if force_axis == "x":
+                                # Dual transpose: mount a rules.rl Mechanism graph onto Axis X!
+                                m_rows = conn.execute(
+                                    """
+                                    MATCH (m:Mechanism)
+                                    RETURN m.id AS id, m.name AS name, m.summary AS summary,
+                                           m.domain_id AS domain_id, m.domain_name AS domain_name
+                                    ORDER BY m.id
+                                    """
+                                ).fetchall()
+                                e_rows = conn.execute(
+                                    """
+                                    MATCH (a:Mechanism)-[r]->(b:Mechanism)
+                                    WHERE type(r) IN ['EVOLVES_TO', 'CONFUSABLE_WITH']
+                                    RETURN a.id AS src, b.id AS dst, type(r) AS rt,
+                                           r.trigger AS trig, r.shared_surface AS surf
+                                    """
+                                ).fetchall()
+                                t_nodes = [
+                                    {
+                                        "id": str(r["id"]),
+                                        "label": f"{r['id']} · {r['name'] or r['id']}",
+                                        "kind": "Stream",
+                                        "amount": "",
+                                        "period": str(r["domain_id"] or ""),
+                                        "route": str(r["domain_name"] or ""),
+                                        "anchor_mechanism": str(r["id"]),
+                                    }
+                                    for r in m_rows
+                                ]
+                                t_edges = []
+                                for idx, r in enumerate(e_rows, 1):
+                                    rt = str(r["rt"] or "EVOLVES_TO")
+                                    unrecognized_edge_types.add(rt)
+                                    t_edges.append({
+                                        "id": f"tm{idx}",
+                                        "from": str(r["src"]),
+                                        "to": str(r["dst"]),
+                                        "type": rt,
+                                        "stream_id": str(r["src"]),
+                                        "doc_id": filename,
+                                        "quote": str(r["trig"] or r["surf"] or f"{r['src']} -[{rt}]-> {r['dst']}"),
+                                        "enabled": True,
+                                    })
+                                self.load_state({
+                                    "name": f"Dual Axis X · {manifest_info.get('name') or Path(filename).stem}",
+                                    "description": (
+                                        f"Transposed rules.rl ({filename}) onto Axis X: "
+                                        f"{len(t_nodes)} mechanism nodes, {len(t_edges)} directed transitions."
+                                    ),
+                                    "graph_role": "transposed_rules_to_flow",
+                                    "nodes": t_nodes,
+                                    "edges": t_edges,
+                                    "evidence": [],
+                                    "unrecognized_edge_types": sorted(unrecognized_edge_types),
+                                    "manifest_warnings": manifest_warnings,
+                                    "ui_schema": manifest_ui_schema,
+                                })
+                                return {
+                                    "imported_role": "transposed_rules_to_flow",
+                                    "transposed": True,
+                                    "filename": filename,
+                                    "node_count": len(t_nodes),
+                                    "edge_count": len(t_edges),
+                                    "mechanism_count": mech_count,
+                                    "manifest": manifest_info,
+                                    "manifest_warnings": manifest_warnings,
+                                }
                             return {
                                 "imported_role": "mechanism_rules",
                                 "filename": filename,
@@ -2065,6 +2500,7 @@ class StateFlowWorkbench:
                             "unrecognized_labels": sorted(unrecognized_labels),
                             "unrecognized_edge_types": sorted(unrecognized_edge_types),
                             "manifest_warnings": manifest_warnings,
+                            "ui_schema": manifest_ui_schema,
                         })
                         return {
                             "imported_role": "generic_external_graph",
@@ -2162,6 +2598,7 @@ class StateFlowWorkbench:
             "evidence": evidence,
             "unrecognized_edge_types": sorted(unrecognized_edge_types),
             "manifest_warnings": manifest_warnings,
+            "ui_schema": manifest_ui_schema,
         })
         return {
             "imported_role": role,

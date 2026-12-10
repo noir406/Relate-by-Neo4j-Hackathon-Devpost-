@@ -206,6 +206,8 @@ HTML_UI = r"""<!doctype html>
         <button type="button" id="wbExportRules">Export Rules .rl</button>
         <button type="button" class="primary" id="wbExportProduct">Export Orthogonal Product .rl</button>
         <button type="button" id="wbImportBtn">Import .rl…</button>
+        <button type="button" id="wbTransposeXBtn" title="Mount ANY .rl (including rules.rl) onto Axis X as a live flow graph">Transpose → Axis X</button>
+        <button type="button" id="wbTransposeYBtn" title="Mount ANY .rl (including flow.rl) onto Axis Y as a dual rule/reference sphere">Transpose → Axis Y</button>
         <input type="file" id="wbImportInput" accept=".rl" hidden>
       </div>
     </header>
@@ -237,8 +239,8 @@ HTML_UI = r"""<!doctype html>
             </div>
             <div class="wb-row">
               <label>Label<input id="wbNodeLabel" placeholder="Display label"></label>
-              <label>Amount<input id="wbNodeAmount" placeholder="$12,000"></label>
-              <label>Period<input id="wbNodePeriod" placeholder="May"></label>
+              <label><span id="wbLblNode1">Amount</span><input id="wbNodeAmount" placeholder="$12,000"></label>
+              <label><span id="wbLblNode2">Period</span><input id="wbNodePeriod" placeholder="May"></label>
             </div>
             <button type="submit">Save node</button>
           </form>
@@ -246,21 +248,14 @@ HTML_UI = r"""<!doctype html>
             <h3>Add Directed Edge / Transition</h3>
             <div class="wb-row">
               <label>From<select id="wbEdgeFrom"></select></label>
-              <label>Relation<select id="wbEdgeType">
-                <option value="PAYS">PAYS</option>
-                <option value="SUBCONTRACTS_TO">SUBCONTRACTS_TO</option>
-                <option value="SWEEPS_CASH_TO">SWEEPS_CASH_TO</option>
-                <option value="CONTROLS">CONTROLS</option>
-                <option value="OWES_REFUND">OWES_REFUND</option>
-                <option value="TRANSITIONS_TO">TRANSITIONS_TO</option>
-              </select></label>
+              <label>Relation<input id="wbEdgeType" list="wbEdgeTypeList" value="PAYS" placeholder="PAYS or custom (e.g. CALLS)" required><datalist id="wbEdgeTypeList"></datalist></label>
               <label>To<select id="wbEdgeTo"></select></label>
             </div>
             <div class="wb-row">
-              <label>Doc ID<input id="wbEdgeDoc" value="live-doc"></label>
-              <label>Stream ID<input id="wbEdgeStream" placeholder="optional (e.g. C1)"></label>
+              <label><span id="wbLblEdgeDoc">Doc ID</span><input id="wbEdgeDoc" value="live-doc"></label>
+              <label><span id="wbLblEdgeStream">Stream ID</span><input id="wbEdgeStream" placeholder="optional (e.g. C1)"></label>
             </div>
-            <label>Verbatim Quote<input id="wbEdgeQuote" placeholder="Exact clause or state-transition trigger"></label>
+            <label><span id="wbLblEdgeQuote">Verbatim Quote</span><input id="wbEdgeQuote" placeholder="Exact clause or state-transition trigger"></label>
             <button type="submit">Add edge</button>
           </form>
         </div>
@@ -607,9 +602,10 @@ HTML_UI = r"""<!doctype html>
       wbPost:(path,body)=>request(path,body),
       wbExportUrl:kind=>'/workbench/export/'+kind,
       wbPackHeader:()=>pack ? {'X-StructMem-Pack':pack} : {},
-      async wbUploadRl(file) {
+      async wbUploadRl(file, forceAxis = '') {
         const headers={'Content-Type':'application/octet-stream','X-Filename':file.name};
         if (pack) headers['X-StructMem-Pack']=pack;
+        if (forceAxis) headers['X-Force-Axis']=forceAxis;
         const buf=await file.arrayBuffer();
         const res=await fetch('/workbench/import_rl',{method:'POST',cache:'no-store',headers,body:buf});
         const out=await res.json();
@@ -1044,6 +1040,11 @@ HTML_UI = r"""<!doctype html>
       +' · '+edges+' directed '+(edges===1?'relationship':'relationships')+suffix;
   }
 
+  const shortList = (arr, max = 6) => {
+    const uniq = [...new Set(arr.filter(Boolean))];
+    return uniq.length <= max ? uniq.join(', ') : uniq.slice(0, max).join(', ') + ' (+' + (uniq.length - max) + ' more)';
+  };
+
   function refreshOverview() {
     if (!network || !graphData) return;
     const option = activeReviewPath();
@@ -1053,9 +1054,20 @@ HTML_UI = r"""<!doctype html>
     renderOverviewMap(byId('overviewMap'),true);
     if (byId('graphExplorer').hidden) return;
     byId('casePath').value = option.key;
-    const compatWarn = spherical && showSphereFiber && wbProjection?.compatibility?.level === 'L2_PARTIAL_FALLBACK'
-      ? '⚠ L2_PARTIAL_FALLBACK: ' + [...new Set((wbProjection.compatibility.unmapped_anchors || []).map(a => a.requested_anchor))].join(', ') + ' missing in ' + wbProjection.rules_pack.id + ' (dashed ? satellites are fallback projections).'
-      : '';
+    let compatWarn = '';
+    if (spherical && showSphereFiber && wbProjection?.compatibility) {
+      const c = wbProjection.compatibility;
+      const ov = wbProjection.sphere_overlay || {};
+      const hiddenNote = ov.hidden_fallback_count ? ' · ' + ov.hidden_fallback_count + ' unmatched nodes hidden from sphere (sparse view)' : '';
+      if (c.level === 'L2_PARTIAL_FALLBACK') {
+        const exactNote = c.exact_anchor_count ? c.exact_anchor_count + ' exact hit(s) · ' : '';
+        compatWarn = '⚠ L2_PARTIAL_FALLBACK · ' + exactNote
+          + 'unmapped in ' + wbProjection.rules_pack.id + ': '
+          + shortList((c.unmapped_anchors || []).map(a => a.requested_anchor)) + hiddenNote;
+      } else if (c.level === 'L1_TOPOLOGY_ONLY') {
+        compatWarn = '⚠ L1_TOPOLOGY_ONLY · External topology graph projected without domain rule anchors' + hiddenNote;
+      }
+    }
     byId('mapStatus').textContent = compatWarn || (spherical ? 'Full sphere. Drag to rotate or use the arrow controls.' : hasActiveWarning ? 'Highlighted evolution edges show conditions to verify.'
       : hasWarnings ? 'Highlighted links show distinctions for this path.' : graphData.distinctions.length ? 'Highlighted links show distinctions to check.' : network.nodes.size > 26 ? 'Local view. Find a mechanism or switch to the full sphere.' : 'Select a mechanism to inspect its cases and available paths.');
     if (spherical) {
@@ -1867,7 +1879,7 @@ HTML_UI = r"""<!doctype html>
     return key;
   }
   filePicker.addEventListener('click',()=>{
-    byId('wbImportInput').click();
+    triggerRlImport('');
   });
   byId('mechanismPicker').addEventListener('change',event=>{
     inspectNode(event.currentTarget.value);
@@ -1883,16 +1895,19 @@ HTML_UI = r"""<!doctype html>
     const matched = (wbProjection.cells || []).filter(c => c.rule_from === mechId || c.rule_to === mechId);
     const sats = (wbProjection.sphere_overlay?.satellites || []).filter(s => s.anchor_mechanism === mechId || s.id === focusedSatId);
     const compat = wbProjection.compatibility;
+    const ov = wbProjection.sphere_overlay || {};
     const isMismatch = compat && (compat.level === 'L2_PARTIAL_FALLBACK' || compat.level === 'L1_TOPOLOGY_ONLY');
     if (!matched.length && !sats.length && !isMismatch) { box.hidden = true; return; }
     box.hidden = false;
     const items = [];
     if (isMismatch) {
       const warn = create('div', '', 'wb-compat c-' + compat.level);
-      const missing = [...new Set((compat.unmapped_anchors || []).map(a => a.requested_anchor).filter(Boolean))];
+      const missingText = shortList((compat.unmapped_anchors || []).map(a => a.requested_anchor), 6);
+      const exactNote = compat.exact_anchor_count ? compat.exact_anchor_count + ' exact hit(s) · ' : '';
+      const hiddenNote = ov.hidden_fallback_count ? ' · ' + ov.hidden_fallback_count + ' unmatched nodes hidden from sphere' : '';
       const msg = compat.level === 'L2_PARTIAL_FALLBACK'
-        ? '⚠ ' + compat.level + ' · Anchor(s) not in ' + wbProjection.rules_pack.id + ': ' + missing.join(', ') + ' (dashed ? fallback shown; switch pack or review proposals in Workbench)'
-        : '⚠ ' + compat.level + ' · External topology-only graph (no business rule anchors matched)';
+        ? '⚠ ' + compat.level + ' · ' + exactNote + 'Anchor(s) not in ' + wbProjection.rules_pack.id + ': ' + missingText + hiddenNote
+        : '⚠ ' + compat.level + ' · External topology-only graph (no business rule anchors matched)' + hiddenNote;
       warn.append(create('strong', msg));
       items.push(warn);
     }
@@ -1905,7 +1920,10 @@ HTML_UI = r"""<!doctype html>
         items.push(hdr);
       }
     }
-    for (const c of matched) {
+    const exactOrCycle = matched.filter(c => c.anchor_match === 'exact' || c.unit_kind === 'Cycle');
+    const fallbackCells = matched.filter(c => c.anchor_match !== 'exact' && c.unit_kind !== 'Cycle');
+    const displayCells = [...exactOrCycle, ...fallbackCells.slice(0, 6)];
+    for (const c of displayCells) {
       const line = create('div');
       const pill = create('span', c.state, 'wb-pill s-' + c.state);
       line.append(create('code', c.unit_id + ' ⊗ ' + c.rule_from + '→' + c.rule_to + ' '), pill);
@@ -1916,6 +1934,9 @@ HTML_UI = r"""<!doctype html>
       }
       if (c.reason) line.append(create('div', c.reason));
       items.push(line);
+    }
+    if (fallbackCells.length > 6) {
+      items.push(create('small', '+' + (fallbackCells.length - 6) + ' additional unmapped fallback row(s) omitted (sparse view — see Workbench).'));
     }
     rows.replaceChildren(...items);
   }
@@ -2070,10 +2091,14 @@ HTML_UI = r"""<!doctype html>
       compatBox.className = 'wb-compat c-' + compat.level;
       const lines = [];
       const top = create('div');
-      top.append(create('strong', compat.level + ' '), create('span', '· Axis X role: ' + compat.manifest_role + ' ⊗ Axis Y: ' + proj.rules_pack.id));
+      const exactTag = compat.exact_anchor_count ? ' · ' + compat.exact_anchor_count + ' exact hit(s)' : '';
+      const hiddenTag = proj.sphere_overlay?.hidden_fallback_count
+        ? ' · ' + proj.sphere_overlay.hidden_fallback_count + ' unmapped hidden on 3D sphere'
+        : '';
+      top.append(create('strong', compat.level + ' '), create('span', '· Axis X role: ' + compat.manifest_role + ' ⊗ Axis Y: ' + proj.rules_pack.id + exactTag + hiddenTag));
       lines.push(top);
       if (compat.unmapped_anchors?.length) {
-        const names = [...new Set(compat.unmapped_anchors.map(a => a.requested_anchor))].join(', ');
+        const names = shortList(compat.unmapped_anchors.map(a => a.requested_anchor), 6);
         const props = (compat.proposed_mappings || []).slice(0, 2).map(p =>
           p.unit_id + ' → ' + p.candidates.map(c => c.mechanism_id + ' (' + c.score + ')').join(' / ')
         ).join(' ; ');
@@ -2093,6 +2118,27 @@ HTML_UI = r"""<!doctype html>
       compatBox.replaceChildren(...lines);
     } else {
       compatBox.hidden = true;
+    }
+
+    // Apply schema-driven UI field labels & custom relation datalist from :GraphManifest ui_schema
+    const uiSchema = proj.ui_schema || {};
+    if (uiSchema.node_field_1) byId('wbLblNode1').textContent = uiSchema.node_field_1;
+    if (uiSchema.node_field_1_placeholder) byId('wbNodeAmount').placeholder = uiSchema.node_field_1_placeholder;
+    if (uiSchema.node_field_2) byId('wbLblNode2').textContent = uiSchema.node_field_2;
+    if (uiSchema.node_field_2_placeholder) byId('wbNodePeriod').placeholder = uiSchema.node_field_2_placeholder;
+    if (uiSchema.doc_label) byId('wbLblEdgeDoc').textContent = uiSchema.doc_label;
+    if (uiSchema.doc_placeholder) byId('wbEdgeDoc').placeholder = uiSchema.doc_placeholder;
+    if (uiSchema.stream_label) byId('wbLblEdgeStream').textContent = uiSchema.stream_label;
+    if (uiSchema.stream_placeholder) byId('wbEdgeStream').placeholder = uiSchema.stream_placeholder;
+    if (uiSchema.quote_label) byId('wbLblEdgeQuote').textContent = uiSchema.quote_label;
+    if (uiSchema.quote_placeholder) byId('wbEdgeQuote').placeholder = uiSchema.quote_placeholder;
+    const relList = uiSchema.relation_types || ['PAYS','SUBCONTRACTS_TO','SWEEPS_CASH_TO','CONTROLS','OWES_REFUND','TRANSITIONS_TO'];
+    byId('wbEdgeTypeList').replaceChildren(...relList.map(r => { const o = create('option'); o.value = r; return o; }));
+    const edgeTypeInput = byId('wbEdgeType');
+    if (!edgeTypeInput.value || (relList.length && !relList.includes(edgeTypeInput.value) && edgeTypeInput.value === 'PAYS')) {
+      edgeTypeInput.value = relList[0] || 'PAYS';
+    } else if (proj.flow?.graph_role === 'generic_external_graph' && relList[0] && edgeTypeInput.value === 'PAYS' && relList[0] !== 'PAYS') {
+      edgeTypeInput.value = relList[0];
     }
     renderFlowSvg(proj);
     const cycBox = byId('wbCycleAlert');
@@ -2157,13 +2203,22 @@ HTML_UI = r"""<!doctype html>
       return row;
     }));
 
-    // Render Orthogonal Product Matrix
-    byId('wbMatrixBody').replaceChildren(...(proj.cells || []).map(cell => {
+    // Render Orthogonal Product Matrix (prioritize exact matches, cycles & active states for huge sparse graphs)
+    const allCells = proj.cells || [];
+    const prioritizedCells = allCells.length > 48
+      ? [
+          ...allCells.filter(c => c.anchor_match === 'exact' || c.unit_kind === 'Cycle' || c.state !== 'OPEN'),
+          ...allCells.filter(c => c.anchor_match !== 'exact' && c.unit_kind !== 'Cycle' && c.state === 'OPEN'),
+        ]
+      : allCells;
+    const visibleCells = prioritizedCells.slice(0, 48);
+    const matrixRows = visibleCells.map(cell => {
       const tr = create('tr');
       const tdU = create('td'); tdU.append(create('strong', cell.unit_id), create('div', cell.unit_kind));
       const tdR = create('td'); tdR.append(create('code', cell.rule_from + ' → ' + cell.rule_to), create('div', cell.condition_id));
       const tdS = create('td'); tdS.append(create('span', cell.state, 'wb-pill s-' + cell.state));
       if (cell.propagated_from?.length) tdS.append(create('div', '⇐ broadcast: ' + cell.propagated_from.join(', '), 'wb-bcast'));
+      if (cell.anchor_match === 'fallback') tdS.append(create('div', 'fallback: ' + (cell.requested_anchor || 'unmapped'), 'wb-bcast'));
       const tdV = create('td'); tdV.append(create('div', cell.reason || cell.verdict));
       const td3 = create('td');
       const btn = create('button', '3D ↗');
@@ -2173,7 +2228,15 @@ HTML_UI = r"""<!doctype html>
       td3.append(btn);
       tr.append(tdU, tdR, tdS, tdV, td3);
       return tr;
-    }));
+    });
+    if (allCells.length > visibleCells.length) {
+      const trMore = create('tr');
+      const tdMore = create('td', 'Showing top ' + visibleCells.length + ' of ' + allCells.length + ' cells (exact hits, cycles & active transitions prioritized).');
+      tdMore.colSpan = 5;
+      trMore.append(tdMore);
+      matrixRows.push(trMore);
+    }
+    byId('wbMatrixBody').replaceChildren(...matrixRows);
 
     // Render Composite Product Transitions
     const pts = proj.product_transitions || [];
@@ -2285,8 +2348,11 @@ HTML_UI = r"""<!doctype html>
     renderGraph(false);
   });
   byId('wbProjectSphere').addEventListener('click', () => {
-    const firstMech = wbProjection?.cells?.[0]?.rule_to || activeNode;
-    projectOntoSphere(firstMech, wbProjection?.units?.[0]?.unit_id || null);
+    const sats = wbProjection?.sphere_overlay?.satellites || [];
+    const bestSat = sats.find(s => s.anchor_match === 'exact') || sats[0];
+    const bestCell = (wbProjection?.cells || []).find(c => c.anchor_match === 'exact' || c.unit_kind === 'Cycle') || wbProjection?.cells?.[0];
+    const firstMech = bestSat?.anchor_mechanism || bestCell?.rule_to || activeNode;
+    projectOntoSphere(firstMech, bestSat?.id || bestCell?.unit_id || null);
   });
   byId('toggleSphereFiber').addEventListener('click', async () => {
     if (!showSphereFiber && !wbProjection) await refreshWorkbench();
@@ -2359,22 +2425,32 @@ HTML_UI = r"""<!doctype html>
   byId('wbExportFlow').addEventListener('click', () => downloadRl('flow.rl', 'structmem-flow.rl'));
   byId('wbExportRules').addEventListener('click', () => downloadRl('rules.rl', 'structmem-rules-' + (currentPack?.id || 'pack') + '.rl'));
   byId('wbExportProduct').addEventListener('click', () => downloadRl('product.rl', 'structmem-orthogonal-product.rl'));
-  byId('wbImportBtn').addEventListener('click', () => byId('wbImportInput').click());
+  let pendingImportAxis = '';
+  const triggerRlImport = (axis = '') => {
+    pendingImportAxis = axis;
+    byId('wbImportInput').click();
+  };
+  byId('wbImportBtn').addEventListener('click', () => triggerRlImport(''));
+  byId('wbTransposeXBtn').addEventListener('click', () => triggerRlImport('x'));
+  byId('wbTransposeYBtn').addEventListener('click', () => triggerRlImport('y'));
   byId('wbImportInput').addEventListener('change', async e => {
     const file = e.currentTarget.files?.[0];
     e.currentTarget.value = '';
+    const forceAxis = pendingImportAxis;
+    pendingImportAxis = '';
     if (!file) return;
     const st = byId('wbStatus');
     const pst = byId('packStatus');
-    st.textContent = 'Importing ' + file.name + '…';
-    pst.textContent = 'Importing ' + file.name + '…';
+    st.textContent = (forceAxis ? 'Transposing ' : 'Importing ') + file.name + '…';
+    pst.textContent = st.textContent;
     try {
-      const res = await api.wbUploadRl(file);
+      const res = await api.wbUploadRl(file, forceAxis);
       if (res.registered_pack) {
         const key = addPackOption(res.registered_pack);
         packChoice.value = key;
         await loadPack(key);
-        const msg = 'Loaded Axis Y rules.rl: ' + file.name + ' (' + res.import.mechanism_count + ' mechanisms)';
+        const tag = res.import?.transposed ? 'Transposed onto Axis Y (shadow rules.rl): ' : 'Loaded Axis Y rules.rl: ';
+        const msg = tag + file.name + ' (' + res.import.mechanism_count + ' mechanisms)';
         st.textContent = msg;
         pst.textContent = msg;
       } else {
@@ -2382,8 +2458,8 @@ HTML_UI = r"""<!doctype html>
         byId('graphExplorer').hidden = true;
         byId('workbenchView').hidden = false;
         renderWorkbench(res.projection);
-        const msg = 'Imported ' + res.import.imported_role + ' from ' + file.name
-          + ' (' + res.import.node_count + ' nodes, ' + res.import.edge_count + ' edges)';
+        const tag = res.import?.transposed ? 'Transposed onto Axis X: ' : 'Imported ' + res.import.imported_role + ' from ';
+        const msg = tag + file.name + ' (' + res.import.node_count + ' nodes, ' + res.import.edge_count + ' edges)';
         st.textContent = msg;
         pst.textContent = '';
       }
@@ -2639,20 +2715,35 @@ def make_handler(
                 raw_payload = self.rfile.read(length)
                 ctype = (self.headers.get("Content-Type") or "").lower()
                 filename = Path(self.headers.get("X-Filename") or "uploaded.rl").name
+                force_axis = (self.headers.get("X-Force-Axis") or "").strip().lower()
                 if "application/json" in ctype:
                     try:
                         parsed = json.loads(raw_payload.decode("utf-8"))
                         filename = Path(str(parsed.get("filename") or filename)).name
+                        force_axis = str(parsed.get("force_axis") or force_axis).strip().lower()
                         raw_bytes = base64.b64decode(str(parsed.get("base64") or ""), validate=True)
                     except Exception as exc:
                         return self._json(400, {"error": f"Invalid base64 .rl payload: {exc}"})
                 else:
                     raw_bytes = raw_payload
-                try:
-                    info = wb.import_rl_bytes(raw_bytes, filename=filename)
-                except ValueError as exc:
-                    return self._json(422, {"error": str(exc)})
                 registered_pack = None
+                if force_axis == "y":
+                    try:
+                        rules_bytes, meta = StateFlowWorkbench.transpose_to_rules_rl_bytes(raw_bytes, filename=filename)
+                    except ValueError as exc:
+                        return self._json(422, {"error": str(exc)})
+                    info = {
+                        "imported_role": "mechanism_rules",
+                        "filename": filename,
+                        "mechanism_count": meta["mechanism_count"],
+                        "transposed": meta.get("transposed", True),
+                    }
+                    raw_bytes = rules_bytes
+                else:
+                    try:
+                        info = wb.import_rl_bytes(raw_bytes, filename=filename, force_axis=(force_axis or None))
+                    except ValueError as exc:
+                        return self._json(422, {"error": str(exc)})
                 if info["imported_role"] == "mechanism_rules":
                     key = f"uploaded-{len(filenames) + 1}"
                     while key in services:
@@ -2663,7 +2754,7 @@ def make_handler(
                         verify_graph_file(dest)
                         opened = open_existing(dest) if open_existing is not None else StructMemService(db_path=str(dest), mechanism_pack=None)
                         services[key] = opened
-                        filenames[key] = filename
+                        filenames[key] = ("dual-" + filename) if info.get("transposed") else filename
                         registered_pack = pack_entry(key)
                         service = opened
                     except Exception as exc:
