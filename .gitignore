@@ -12,6 +12,7 @@ venv/
 # Local Relate DB files & caches
 *.rl
 *.rl-*
+!judge-demo/public_seed.rl
 .cache/
 data/*.rl
 .vs/
