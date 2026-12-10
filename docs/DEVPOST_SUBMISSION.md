@@ -16,7 +16,7 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ---
 
 ## What It Does
-**StructMem** is an embedded, offline-first structural memory and auditing engine built natively on **Neo4j Relate (`.rl`)** and Cypher 25:
+Use **StructMem** out of the box as an offline, verbatim-grounded pre-signing contract auditor (verified on real SEC EDGAR filings), or plug its single-file `.rl` orthogonal graph engine (`Flow.rl ⊗ Rules.rl`) into any agent via Python SDK, CLI, or our zero-dependency stdio MCP server—all built natively on **Neo4j Relate (`.rl`)** and Cypher 25:
 
 1. **Verbatim-Grounded Pre-Signing Contract Review (`project-decisions` pack)**
    - Extracts exact verbatim quotes for **Payee, Delivery Party, Refund Obligor, and Backstop**, plus first-class persisted **`(:ContractReview)-[:HAS_STREAM]->(:PaymentStream)-[:MAPS_TO_MECHANISM]->(:Mechanism)`** subgraphs.
@@ -74,6 +74,8 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ## What We Learned & Honest Limitations
 - **Why graphs beat flat RAG**: Not because graphs extract text magically better, but because graphs preserve **direction, scope, provenance, cycles, and counterfactual causality** across edges and documents.
 - **Current Boundaries**: Cross-hundred-document automatic entity resolution (merging divergent legal aliases across unrelated filings) still requires human review or a dedicated resolution layer; embedded `.rl` files use single-writer locking suited for local-first single-user workflows; and our 3-contract circular sweep scenarios are synthetic topologies (paired alongside 13 real single-contract public/SEC filings).
+- **External Demo Stress-Tests**: In the demo video, we also hot-swap an external 106-mechanism, 19-domain Markov `.rl` graph and an unrelated microservice `.rl` graph to stress-test zero-code `.rl` portability, `L1–L3` graceful degradation, and sparse bidirectional transpose—independent of the bundled contract-review packs (`project-decisions` and `analogy-smokescreen`).
+- **Audit vs. Filter Projection Semantics**: Today StructMem uses a fail-safe `L2_PARTIAL_FALLBACK` notice by default so unmapped nodes in high-stakes contract audits are never silently dropped; in reverse/large-library transposes this acts as a transparent out-of-scope coverage indicator rather than a hard failure. As a next step, we will declare `projection_mode: "audit" | "filter"` directly inside `:GraphManifest` so each `.rl` graph carries its own alerting policy.
 
 ---
 
