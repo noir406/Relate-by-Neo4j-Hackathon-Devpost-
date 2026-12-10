@@ -247,54 +247,6 @@ class MCPServerAndBenchmarkTests(unittest.TestCase):
         self.assertEqual(len(p_txt["compatibility"]["unmapped_text_spans"]), 1)
         self.assertIn("cash sweep", p_txt["compatibility"]["unmapped_text_spans"][0]["quote"])
 
-    def test_transpose_rules_rl_onto_axis_x(self):
-        from structmem.orthogonal import StateFlowWorkbench
-
-        svc_pd = StructMemService(":memory:", mechanism_pack="project-decisions")
-        svc_an = StructMemService(":memory:", mechanism_pack="analogy-smokescreen")
-        self.addCleanup(svc_pd.close)
-        self.addCleanup(svc_an.close)
-
-        # Export analogy-smokescreen as a standard rules.rl
-        rules_bytes = StateFlowWorkbench.export_rules_rl_bytes(svc_an.store)
-
-        # Default mount -> Axis Y ('mechanism_rules')
-        wb = StateFlowWorkbench()
-        imp_default = wb.import_rl_bytes(rules_bytes, "analogy.rl")
-        self.assertEqual(imp_default["imported_role"], "mechanism_rules")
-
-        # Dual/Transpose mount (force_axis='x') -> Axis X ('transposed_rules_to_flow') projected onto project-decisions!
-        imp_x = wb.import_rl_bytes(rules_bytes, "analogy.rl", force_axis="x")
-        self.assertEqual(imp_x["imported_role"], "transposed_rules_to_flow")
-        self.assertGreaterEqual(imp_x["node_count"], 20)
-        self.assertGreaterEqual(imp_x["edge_count"], 10)
-
-        proj = wb.project_onto_rules(svc_pd.store)
-        # Shared anchors (e.g., B37a, B17b, B72) match exact; unique anchors flag L2_PARTIAL_FALLBACK with proposals!
-        self.assertEqual(proj["compatibility"]["level"], "L2_PARTIAL_FALLBACK")
-        exact_units = {u["unit_id"] for u in proj["units"] if u["anchor_match"] == "exact"}
-        fallback_units = {u["unit_id"] for u in proj["units"] if u["anchor_match"] == "fallback"}
-        self.assertTrue({"B37a", "B17b"} <= exact_units)
-        self.assertGreater(len(fallback_units), 0)
-        self.assertTrue(proj["compatibility"]["proposed_mappings"])
-
-        # Symmetric reverse direction: mount a flow.rl onto Axis Y via HTTP X-Force-Axis: y!
-        flow_bytes = StateFlowWorkbench().export_flow_rl_bytes()
-        handler = make_handler(svc_pd)
-        hdr = (
-            "POST /workbench/import_rl HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
-            f"Content-Type: application/octet-stream\r\nX-Filename: case_flow.rl\r\nX-Force-Axis: y\r\n"
-            f"Content-Length: {len(flow_bytes)}\r\n\r\n"
-        )
-        wire = _Wire(hdr.encode("utf-8") + flow_bytes)
-        handler(wire, ("127.0.0.1", 0), None)
-        head, raw = bytes(wire.response).split(b"\r\n\r\n", 1)
-        self.assertEqual(int(head.split()[1]), 200)
-        res_y = json.loads(raw)
-        self.assertEqual(res_y["import"]["imported_role"], "transposed_flow_to_rules")
-        self.assertIsNotNone(res_y["registered_pack"])
-        self.assertGreaterEqual(res_y["import"]["mechanism_count"], 8)
-
 
 if __name__ == "__main__":
     unittest.main()

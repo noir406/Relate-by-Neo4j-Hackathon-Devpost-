@@ -78,9 +78,9 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ---
 
 ## What's Next
-- **MCP Server Wrapper**: Expose `flow.rl ⊗ rules.rl` authoring, entity broadcast, and `.rl` export directly as MCP tools for coding and legal agents.
+- **Dual / Transpose `.rl` Lens & Invertible Anchor Maps**: Mount the same `.rl` graph symmetrically on either Axis X or Axis Y via a zero-copy shadow lens (`source_sha256` + role/edge mapping) backed by bidirectional anchor indexes—so high-scale rule packs and small instance graphs can invert cleanly without visual crowding or mutating original `.rl` files.
 - **Higher-Order Orthogonal Axes**: Compose a 3rd `.rl` axis (`timeline.rl` or `ownership.rl`) with lazy sparse projection so only active subgraphs materialize.
-- **Interactive Entity Alias Resolver**: Human-in-the-loop cross-document canonicalization backed by Relate vector similarity.
+- **Interactive Entity Alias Resolver**: Human-in-the-loop cross-document canonicalization backed by Relate vector similarity and persisted sidecar adapter recipes.
 
 ---
 
