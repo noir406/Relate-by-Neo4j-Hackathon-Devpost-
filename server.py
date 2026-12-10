@@ -1156,8 +1156,10 @@ HTML_UI = r"""<!doctype html>
     byId('streamSummary').textContent = streams.length + ' stream(s) · ' + warnings.length + ' structural warning(s) persisted in Relate';
     byId('streamWarnings').replaceChildren(...warnings.map(w => {
       const box = create('div', '', 'stream-warn');
-      box.append(create('strong', (w.code || w.kind || 'warning') + ': '), create('span', w.message || ''));
-      if (w.quote) box.append(create('blockquote', w.quote));
+      const desc = w.question || w.message || '';
+      box.append(create('strong', (w.code || w.kind || 'warning') + (desc ? ': ' : '')), create('span', desc));
+      const q0 = w.quote || (Array.isArray(w.quotes) ? w.quotes[0] : '');
+      if (q0) box.append(create('blockquote', q0.slice(0, 220) + (q0.length > 220 ? '…' : '')));
       return box;
     }));
     byId('streamCards').replaceChildren(...streams.map((s, idx) => {
@@ -1168,7 +1170,7 @@ HTML_UI = r"""<!doctype html>
         create('code', '→ ' + (s.target_mechanism || 'B37a'))
       );
       card.append(top);
-      const meta = [s.stream_assessment, s.graph_relation, ...(s.findings || [])].filter(Boolean).join(' · ');
+      const meta = [...new Set([s.stream_assessment, s.graph_relation, ...(s.findings || [])].filter(Boolean))].join(' · ');
       if (meta) card.append(create('small', meta));
       const roles = [
         s.payment_recipient ? 'Payee: ' + s.payment_recipient : '',
