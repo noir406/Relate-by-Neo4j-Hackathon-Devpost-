@@ -214,6 +214,7 @@ HTML_UI = r"""<!doctype html>
       <button type="button" data-wb-preset="multistream">C1/C2/C3 Multi-Stream</button>
       <button type="button" data-wb-preset="cross-loop">3-Doc Cash-Sweep Loop</button>
       <button type="button" data-wb-preset="subcontract-fsm">Back-and-Forth Subcontract + FSM</button>
+      <button type="button" data-wb-preset="figure8">Figure-8 Dual-Loop</button>
       <button type="button" data-wb-preset="blank">Blank Graph</button>
       <span id="wbStatus" class="status" role="status"></span>
     </div>
@@ -2665,6 +2666,13 @@ def make_handler(
                     except ValueError as exc:
                         return self._json(422, {"error": str(exc)})
                 wb.load_from_contract_review(review_obj, str(text or ""))
+                return self._json(200, wb.project_onto_rules(service.store))
+
+            if self.path == "/workbench/from_documents":
+                docs = body.get("documents")
+                if not isinstance(docs, list) or not docs:
+                    return self._json(400, {"error": "Provide a non-empty 'documents' list of {doc_id, text}."})
+                wb.load_from_documents(docs, name=str(body.get("name") or "Multi-Document Extracted flow.rl"))
                 return self._json(200, wb.project_onto_rules(service.store))
 
             return self._send(404, json.dumps({"error": "not_found"}).encode("utf-8"))

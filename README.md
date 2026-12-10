@@ -77,10 +77,14 @@ python demo_dlc_swap.py
 # Add --lean if local Lean 4 (`lean` on PATH) is installed for live theorem compilation:
 python demo_dlc_swap.py --lean
 
-# 5. Orthogonal State-Transition .rl Workbench Demo (Flow.rl ⊗ Rules.rl, Cycles *2..6, Separate & Composite .rl Export)
+# 5. Orthogonal State-Transition .rl Workbench Demo & 3-Arm Structural Benchmark (Flow.rl ⊗ Rules.rl)
 python demo_orthogonal_rl.py
+python eval_orthogonal_benchmark.py     # 12 structural tasks: flat_contract_rules (2/12) vs flat_independent_rows (4/12) vs Relate (12/12)
 
-# 6. Reproducible Evaluations (all work 100% offline; add --env-file .env for BYOK LLM)
+# 6. Agent-Native Zero-Dependency MCP Server (stdio JSON-RPC 2.0 over Relate .rl, headless / no HTML)
+python structmem_mcp.py --db :memory: --pack project-decisions
+
+# 7. Reproducible Evaluations (all work 100% offline; add --env-file .env for BYOK LLM)
 python eval_contract_review.py          # 18/18 synthetic variants (6 families x base/paraphrase/counterfactual)
 python eval_real_cases.py               # 6/6 verified public procurement & US FAR/SEC contract clauses (54/54 checks)
 python eval_flat_baseline.py            # Flat keyword baseline vs full Relate review pipeline

@@ -237,6 +237,36 @@ def preset_back_and_forth_outsourcing() -> dict[str, Any]:
     }
 
 
+def preset_figure8_dual_loop() -> dict[str, Any]:
+    """Overlapping figure-8 dual cycles sharing hub Beta: tests independent cycle pruning vs hub broadcast."""
+    return {
+        "name": "Figure-8 Dual-Loop Overlap (Shared Hub Beta)",
+        "description": (
+            "Two overlapping elementary cycles sharing hub Beta: "
+            "Left loop (Alpha -> Beta -> Gamma -> Alpha circular subcontract) and "
+            "Right loop (Beta -> Delta -> Epsilon -> Beta cash-sweep). "
+            "Native Relate Cypher splits them into 2 orthogonal cycle rows; "
+            "pruning one loop never prunes the other, while hub Beta broadcast propagates to BOTH."
+        ),
+        "nodes": [
+            {"id": "Alpha", "label": "Alpha Corp", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {"id": "Beta", "label": "Beta Hub Ops", "kind": "Entity", "anchor_mechanism": "B38"},
+            {"id": "Gamma", "label": "Gamma Shell", "kind": "Entity", "anchor_mechanism": "B17b"},
+            {"id": "Delta", "label": "Delta Sub", "kind": "Entity", "anchor_mechanism": "B17b"},
+            {"id": "Epsilon", "label": "Epsilon Clearing", "kind": "Entity", "anchor_mechanism": "B38"},
+        ],
+        "edges": [
+            {"id": "f1", "from": "Alpha", "to": "Beta", "type": "SUBCONTRACTS_TO", "doc_id": "loop1-a", "quote": "Alpha Corp subcontracts module assembly to Beta Hub Ops.", "enabled": True},
+            {"id": "f2", "from": "Beta", "to": "Gamma", "type": "SUBCONTRACTS_TO", "doc_id": "loop1-b", "quote": "Beta Hub Ops subcontracts module assembly to Gamma Shell.", "enabled": True},
+            {"id": "f3", "from": "Gamma", "to": "Alpha", "type": "SUBCONTRACTS_TO", "doc_id": "loop1-c", "quote": "Gamma Shell subcontracts QA back to Alpha Corp.", "enabled": True},
+            {"id": "f4", "from": "Beta", "to": "Delta", "type": "SUBCONTRACTS_TO", "doc_id": "loop2-a", "quote": "Beta Hub Ops subcontracts field delivery to Delta Sub.", "enabled": True},
+            {"id": "f5", "from": "Delta", "to": "Epsilon", "type": "PAYS", "doc_id": "loop2-b", "quote": "Delta Sub pays settlement advances to Epsilon Clearing.", "enabled": True},
+            {"id": "f6", "from": "Epsilon", "to": "Beta", "type": "SWEEPS_CASH_TO", "doc_id": "loop2-c", "quote": "Epsilon Clearing sweeps cash receipts back to Beta Hub Ops.", "enabled": True},
+        ],
+        "evidence": [],
+    }
+
+
 def preset_blank() -> dict[str, Any]:
     return {
         "name": "Blank State-Transition Graph",
@@ -251,6 +281,7 @@ PRESETS: dict[str, Any] = {
     "multistream": preset_multistream_dispatch,
     "cross-loop": preset_cross_contract_loop,
     "subcontract-fsm": preset_back_and_forth_outsourcing,
+    "figure8": preset_figure8_dual_loop,
     "blank": preset_blank,
 }
 
@@ -502,6 +533,82 @@ class StateFlowWorkbench:
         return self.load_state({
             "name": f"Contract Review → flow.rl ({assessment})",
             "description": desc,
+            "nodes": nodes,
+            "edges": edges,
+            "evidence": [],
+        })
+
+    def load_from_documents(
+        self,
+        documents: list[dict[str, Any]],
+        *,
+        name: str = "Multi-Document Extracted flow.rl",
+        llm: Any = None,
+    ) -> dict[str, Any]:
+        """Extract inter-entity relations from multiple raw contract texts directly into Axis X `flow.rl`."""
+        nodes: list[dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
+        entity_id_by_key: dict[str, str] = {}
+        seen_edge_keys: set[tuple[str, str, str, str]] = set()
+
+        def _ensure_entity(raw_key: str, raw_label: str) -> str:
+            key = (raw_key or raw_label).strip().casefold()
+            if not key:
+                return ""
+            if key in entity_id_by_key:
+                return entity_id_by_key[key]
+            tokens = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]{1,6}", raw_label)
+            base = "_".join(tokens[:3])[:22] or f"E{len(entity_id_by_key) + 1}"
+            eid = _clean_id(base, f"E{len(entity_id_by_key) + 1}")
+            existing = {n["id"] for n in nodes}
+            suffix = 2
+            while eid in existing:
+                eid = f"{base[:18]}_{suffix}"
+                suffix += 1
+            entity_id_by_key[key] = eid
+            nodes.append({
+                "id": eid,
+                "label": raw_label.strip() or eid,
+                "kind": "Entity",
+                "anchor_mechanism": "B37a",
+            })
+            return eid
+
+        doc_ids: list[str] = []
+        for idx, doc in enumerate(documents, 1):
+            if not isinstance(doc, dict):
+                continue
+            doc_id = str(doc.get("doc_id") or f"doc-{idx}").strip()
+            text = str(doc.get("text") or "").strip()
+            if not text:
+                continue
+            doc_ids.append(doc_id)
+            for rel in extract_entity_relations(text, llm=llm):
+                src = _ensure_entity(rel["source_key"], rel["source"])
+                dst = _ensure_entity(rel["target_key"], rel["target"])
+                if not src or not dst or src == dst:
+                    continue
+                ek = (src, dst, rel["rel"], doc_id)
+                if ek in seen_edge_keys:
+                    continue
+                seen_edge_keys.add(ek)
+                edges.append({
+                    "id": f"d{len(edges) + 1}",
+                    "from": src,
+                    "to": dst,
+                    "type": rel["rel"],
+                    "stream_id": "",
+                    "doc_id": doc_id,
+                    "quote": rel["quote"],
+                    "enabled": True,
+                })
+
+        return self.load_state({
+            "name": name,
+            "description": (
+                f"Auto-extracted from {len(doc_ids)} raw contract document(s) ({', '.join(doc_ids)}): "
+                f"{len(nodes)} entities, {len(edges)} directed relations."
+            ),
             "nodes": nodes,
             "edges": edges,
             "evidence": [],
