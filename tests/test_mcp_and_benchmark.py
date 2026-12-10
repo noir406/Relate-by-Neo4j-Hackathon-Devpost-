@@ -336,6 +336,9 @@ class MCPServerAndBenchmarkTests(unittest.TestCase):
             self.assertEqual(sat_map["B21"], ("Chain_1", "exact"))
             self.assertEqual(sat_map["B38"], ("Chain_2", "exact"))
             self.assertEqual(len(ov["satellites"]), 3)  # 2 exact mechanisms + 1 real cycle, 0 clutter!
+            # Badges & cells must NOT be polluted by the 10 out-of-scope fallback nodes!
+            self.assertTrue(all(c["anchor_match"] == "exact" for c in proj_rev["cells"]))
+            self.assertEqual(ov["mechanism_badges"]["Chain_1"]["open"], 2)  # only B21's 2 outgoing Chain_1 edges!
 
 
 if __name__ == "__main__":

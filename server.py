@@ -233,14 +233,14 @@ HTML_UI = r"""<!doctype html>
           <form id="wbNodeForm">
             <h3>Add / Update Node</h3>
             <div class="wb-row">
-              <label>ID<input id="wbNodeId" placeholder="C4 or ShellCo" required></label>
+              <label>ID<input id="wbNodeId" placeholder="[Node ID]" required></label>
               <label>Kind<select id="wbNodeKind"><option value="Entity">Entity</option><option value="Stream">Stream</option><option value="State">State</option></select></label>
               <label>Anchor Rule<select id="wbNodeAnchor"></select></label>
             </div>
             <div class="wb-row">
-              <label>Label<input id="wbNodeLabel" placeholder="Display label"></label>
-              <label><span id="wbLblNode1">Amount</span><input id="wbNodeAmount" placeholder="$12,000"></label>
-              <label><span id="wbLblNode2">Period</span><input id="wbNodePeriod" placeholder="May"></label>
+              <label>Label<input id="wbNodeLabel" placeholder="[Display Label]"></label>
+              <label><span id="wbLblNode1">Amount</span><input id="wbNodeAmount" placeholder="[Amount]"></label>
+              <label><span id="wbLblNode2">Period</span><input id="wbNodePeriod" placeholder="[Period]"></label>
             </div>
             <button type="submit">Save node</button>
           </form>
@@ -248,14 +248,14 @@ HTML_UI = r"""<!doctype html>
             <h3>Add Directed Edge / Transition</h3>
             <div class="wb-row">
               <label>From<select id="wbEdgeFrom"></select></label>
-              <label>Relation<input id="wbEdgeType" list="wbEdgeTypeList" value="PAYS" placeholder="PAYS or custom (e.g. CALLS)" required><datalist id="wbEdgeTypeList"></datalist></label>
+              <label>Relation<input id="wbEdgeType" list="wbEdgeTypeList" placeholder="[Relation]" required><datalist id="wbEdgeTypeList"></datalist></label>
               <label>To<select id="wbEdgeTo"></select></label>
             </div>
             <div class="wb-row">
-              <label><span id="wbLblEdgeDoc">Doc ID</span><input id="wbEdgeDoc" value="live-doc"></label>
-              <label><span id="wbLblEdgeStream">Stream ID</span><input id="wbEdgeStream" placeholder="optional (e.g. C1)"></label>
+              <label><span id="wbLblEdgeDoc">Doc ID</span><input id="wbEdgeDoc" placeholder="[Doc ID]"></label>
+              <label><span id="wbLblEdgeStream">Stream ID</span><input id="wbEdgeStream" placeholder="[Stream ID]"></label>
             </div>
-            <label><span id="wbLblEdgeQuote">Verbatim Quote</span><input id="wbEdgeQuote" placeholder="Exact clause or state-transition trigger"></label>
+            <label><span id="wbLblEdgeQuote">Verbatim Quote</span><input id="wbEdgeQuote" placeholder="[Verbatim Quote]"></label>
             <button type="submit">Add edge</button>
           </form>
         </div>
@@ -2120,12 +2120,14 @@ HTML_UI = r"""<!doctype html>
       compatBox.hidden = true;
     }
 
-    // Apply schema-driven UI field labels & custom relation datalist from :GraphManifest ui_schema
+    // Apply schema-driven UI field labels, [Bracket] placeholders & custom relation datalist from :GraphManifest ui_schema
     const uiSchema = proj.ui_schema || {};
+    if (uiSchema.node_id_placeholder) byId('wbNodeId').placeholder = uiSchema.node_id_placeholder;
     if (uiSchema.node_field_1) byId('wbLblNode1').textContent = uiSchema.node_field_1;
     if (uiSchema.node_field_1_placeholder) byId('wbNodeAmount').placeholder = uiSchema.node_field_1_placeholder;
     if (uiSchema.node_field_2) byId('wbLblNode2').textContent = uiSchema.node_field_2;
     if (uiSchema.node_field_2_placeholder) byId('wbNodePeriod').placeholder = uiSchema.node_field_2_placeholder;
+    if (uiSchema.relation_placeholder) byId('wbEdgeType').placeholder = uiSchema.relation_placeholder;
     if (uiSchema.doc_label) byId('wbLblEdgeDoc').textContent = uiSchema.doc_label;
     if (uiSchema.doc_placeholder) byId('wbEdgeDoc').placeholder = uiSchema.doc_placeholder;
     if (uiSchema.stream_label) byId('wbLblEdgeStream').textContent = uiSchema.stream_label;
@@ -2135,10 +2137,9 @@ HTML_UI = r"""<!doctype html>
     const relList = uiSchema.relation_types || ['PAYS','SUBCONTRACTS_TO','SWEEPS_CASH_TO','CONTROLS','OWES_REFUND','TRANSITIONS_TO'];
     byId('wbEdgeTypeList').replaceChildren(...relList.map(r => { const o = create('option'); o.value = r; return o; }));
     const edgeTypeInput = byId('wbEdgeType');
-    if (!edgeTypeInput.value || (relList.length && !relList.includes(edgeTypeInput.value) && edgeTypeInput.value === 'PAYS')) {
-      edgeTypeInput.value = relList[0] || 'PAYS';
-    } else if (proj.flow?.graph_role === 'generic_external_graph' && relList[0] && edgeTypeInput.value === 'PAYS' && relList[0] !== 'PAYS') {
-      edgeTypeInput.value = relList[0];
+    const graphRole = proj.flow?.graph_role || 'state_flow';
+    if (graphRole === 'generic_external_graph' || graphRole === 'transposed_rules_to_flow') {
+      if (!edgeTypeInput.value || edgeTypeInput.value === 'PAYS') edgeTypeInput.value = '';
     }
     renderFlowSvg(proj);
     const cycBox = byId('wbCycleAlert');

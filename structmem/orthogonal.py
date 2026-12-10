@@ -98,29 +98,33 @@ def _default_ui_schema(
     is_generic = graph_role in ("generic_external_graph", "transposed_rules_to_flow")
     if is_generic:
         schema: dict[str, Any] = {
+            "node_id_placeholder": "[Node ID]",
             "node_field_1": "Attr 1",
-            "node_field_1_placeholder": "optional attribute",
+            "node_field_1_placeholder": "[Attr 1]",
             "node_field_2": "Attr 2",
-            "node_field_2_placeholder": "optional group/domain",
+            "node_field_2_placeholder": "[Attr 2]",
+            "relation_placeholder": "[Relation]",
             "doc_label": "Source ID",
-            "doc_placeholder": "source-graph",
+            "doc_placeholder": "[Source ID]",
             "stream_label": "Group / Lane",
-            "stream_placeholder": "optional group",
+            "stream_placeholder": "[Group / Lane]",
             "quote_label": "Edge Note / Trigger",
-            "quote_placeholder": "Edge description or transition trigger",
+            "quote_placeholder": "[Edge Note / Trigger]",
         }
     else:
         schema = {
+            "node_id_placeholder": "[Node ID, e.g. C4]",
             "node_field_1": "Amount",
-            "node_field_1_placeholder": "$12,000",
+            "node_field_1_placeholder": "[Amount, e.g. $12,000]",
             "node_field_2": "Period",
-            "node_field_2_placeholder": "May",
+            "node_field_2_placeholder": "[Period, e.g. May]",
+            "relation_placeholder": "[Relation, e.g. PAYS]",
             "doc_label": "Doc ID",
-            "doc_placeholder": "live-doc",
+            "doc_placeholder": "[Doc ID]",
             "stream_label": "Stream ID",
-            "stream_placeholder": "optional (e.g. C1)",
+            "stream_placeholder": "[Stream ID, e.g. C1]",
             "quote_label": "Verbatim Quote",
-            "quote_placeholder": "Exact clause or state-transition trigger",
+            "quote_placeholder": "[Verbatim Quote / Trigger]",
         }
     if isinstance(custom_schema, dict):
         for k in list(schema.keys()):
@@ -748,7 +752,10 @@ class StateFlowWorkbench:
         node_ids = {n["id"] for n in self._state["nodes"]}
         if src not in node_ids or dst not in node_ids:
             raise ValueError("Both 'from' and 'to' must reference existing nodes.")
-        etype = re.sub(r"[^A-Za-z0-9_]", "_", str(payload.get("type") or "PAYS").strip().upper())
+        raw_type = str(payload.get("type") or "").strip()
+        if not raw_type or (raw_type.startswith("[") and raw_type.endswith("]")):
+            raise ValueError("Relation type is required (pick from list or enter an uppercase name, e.g. PAYS, CALLS, LINKS_TO).")
+        etype = re.sub(r"[^A-Za-z0-9_]", "_", raw_type.upper())
         if etype not in FLOW_EDGE_TYPES:
             if not _CUSTOM_REL_RE.match(etype) or etype == "DISABLED_FLOW_EDGE":
                 raise ValueError(
@@ -1336,8 +1343,18 @@ class StateFlowWorkbench:
                     ],
                 })
 
+        # Sparse-support filter: when a large graph (>6 unmapped nodes) projects onto a smaller Axis Y AND
+        # has real exact matches, keep all exact + Cycle units in cells/badges and omit out-of-scope fallback
+        # units from cells/badges (while still reporting every single one in compatibility.unmapped_anchors!).
+        # For small-graph mismatches (<=6 unmapped, or 0 exact matches), keep all fallback cells so mismatch
+        # diagnostics & dashed '?' satellites remain 100% visible.
+        exact_or_cycle_units = [u for u in units if u.get("anchor_match") == "exact" or u.get("unit_kind") == "Cycle"]
+        fallback_non_cycle_units = [u for u in units if u.get("anchor_match") != "exact" and u.get("unit_kind") != "Cycle"]
+        sparse_omit_fallback = bool(exact_or_cycle_units) and len(fallback_non_cycle_units) > 6
+        eval_units = exact_or_cycle_units if sparse_omit_fallback else units
+
         # Select candidate Y-axis rules relevant to the active anchors (keep clean & focused)
-        active_anchors = list(dict.fromkeys(u["anchor_mechanism"] for u in units if u["anchor_mechanism"]))
+        active_anchors = list(dict.fromkeys(u["anchor_mechanism"] for u in eval_units if u["anchor_mechanism"]))
         candidate_rules: list[dict[str, Any]] = []
         seen_cids: set[str] = set()
         for anc in active_anchors:
@@ -1354,7 +1371,7 @@ class StateFlowWorkbench:
         corpus_parts.extend(ev["quote"] for ev in self._state["evidence"] if ev["quote"])
         corpus_text = "\n".join(corpus_parts)
 
-        unit_ids = [u["unit_id"] for u in units]
+        unit_ids = [u["unit_id"] for u in eval_units]
         unit_id_map = {uid.casefold(): uid for uid in unit_ids}
         entity_reach: dict[str, list[str]] = topo.get("entity_reachability") or {}
         entity_id_map = {eid.casefold(): eid for eid in entity_reach}
@@ -1389,7 +1406,7 @@ class StateFlowWorkbench:
             else:
                 b["open"] += 1
 
-        for unit in units:
+        for unit in eval_units:
             uid = unit["unit_id"]
             # Filter rules whose from_id matches this unit's anchor (or fallback to all candidate_rules)
             unit_rules = [r for r in candidate_rules if r["from_id"] == unit["anchor_mechanism"]] or candidate_rules
