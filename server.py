@@ -230,7 +230,7 @@ HTML_UI = r"""<!doctype html>
         <h3>Edges &amp; Counterfactual Switches</h3>
         <div id="wbEdgeList" class="wb-list"></div>
         <div class="wb-forms">
-          <form id="wbNodeForm">
+          <form id="wbNodeForm" novalidate>
             <h3>Add / Update Node</h3>
             <div class="wb-row">
               <label>ID<input id="wbNodeId" placeholder="[Node ID]" required></label>
@@ -242,9 +242,9 @@ HTML_UI = r"""<!doctype html>
               <label><span id="wbLblNode1">Amount</span><input id="wbNodeAmount" placeholder="[Amount]"></label>
               <label><span id="wbLblNode2">Period</span><input id="wbNodePeriod" placeholder="[Period]"></label>
             </div>
-            <button type="submit">Save node</button>
+            <div class="wb-actions"><button type="submit">Save node</button><span id="wbNodeError" class="status error" role="alert"></span></div>
           </form>
-          <form id="wbEdgeForm">
+          <form id="wbEdgeForm" novalidate>
             <h3>Add Directed Edge / Transition</h3>
             <div class="wb-row">
               <label>From<select id="wbEdgeFrom"></select></label>
@@ -256,7 +256,7 @@ HTML_UI = r"""<!doctype html>
               <label><span id="wbLblEdgeStream">Stream ID</span><input id="wbEdgeStream" placeholder="[Stream ID]"></label>
             </div>
             <label><span id="wbLblEdgeQuote">Verbatim Quote</span><input id="wbEdgeQuote" placeholder="[Verbatim Quote]"></label>
-            <button type="submit">Add edge</button>
+            <div class="wb-actions"><button type="submit">Add edge</button><span id="wbEdgeError" class="status error" role="alert"></span></div>
           </form>
         </div>
       </section>
@@ -266,7 +266,7 @@ HTML_UI = r"""<!doctype html>
         <div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Instance Unit (Axis X)</th><th>Rule Edge (Axis Y)</th><th>State</th><th>Verdict &amp; Reason</th><th>3D</th></tr></thead><tbody id="wbMatrixBody"></tbody></table></div>
         <h3>Composite Product Transitions (<code>PRODUCT_TRANSITION</code>)</h3>
         <div id="wbTransList" class="wb-list"></div>
-        <form id="wbEvidenceForm">
+        <form id="wbEvidenceForm" novalidate>
           <h3>Apply Per-Unit Evidence State Transition</h3>
           <div class="wb-row">
             <label>Target Unit<select id="wbEvUnit"></select></label>
@@ -2363,22 +2363,45 @@ HTML_UI = r"""<!doctype html>
     btn.addEventListener('click', () => runWbAction('/workbench/preset', {preset:btn.dataset.wbPreset})));
   byId('wbNodeForm').addEventListener('submit', e => {
     e.preventDefault();
+    const err = byId('wbNodeError');
+    const nid = value('wbNodeId').trim();
+    if (!nid) {
+      err.textContent = 'Please enter a Node ID.';
+      byId('wbNodeId').focus();
+      return;
+    }
+    err.textContent = '';
     runWbAction('/workbench/node', {
-      id:value('wbNodeId'), kind:value('wbNodeKind'), label:value('wbNodeLabel') || value('wbNodeId'),
+      id:nid, kind:value('wbNodeKind'), label:value('wbNodeLabel') || nid,
       amount:value('wbNodeAmount'), period:value('wbNodePeriod'), anchor_mechanism:value('wbNodeAnchor')
     });
     e.currentTarget.reset();
   });
   byId('wbEdgeForm').addEventListener('submit', e => {
     e.preventDefault();
+    const err = byId('wbEdgeError');
+    const rel = value('wbEdgeType').trim();
+    if (!rel || (rel.startsWith('[') && rel.endsWith(']'))) {
+      err.textContent = 'Please enter or select a relation type (e.g. PAYS, CALLS, EVOLVES_TO).';
+      byId('wbEdgeType').focus();
+      return;
+    }
+    err.textContent = '';
     runWbAction('/workbench/edge', {
-      from:value('wbEdgeFrom'), to:value('wbEdgeTo'), type:value('wbEdgeType'),
+      from:value('wbEdgeFrom'), to:value('wbEdgeTo'), type:rel,
       doc_id:value('wbEdgeDoc'), stream_id:value('wbEdgeStream'), quote:value('wbEdgeQuote')
     });
     byId('wbEdgeQuote').value = '';
   });
+  byId('wbEdgeType').addEventListener('input', () => { byId('wbEdgeError').textContent = ''; });
+  byId('wbNodeId').addEventListener('input', () => { byId('wbNodeError').textContent = ''; });
   byId('wbEvidenceForm').addEventListener('submit', e => {
     e.preventDefault();
+    if (!value('wbEvQuote').trim()) {
+      byId('wbStatus').textContent = 'Please enter an evidence quote before applying a transition.';
+      byId('wbEvQuote').focus();
+      return;
+    }
     const rawTarget = value('wbEvUnit');
     let uid = '', scopeMode = 'unscoped';
     if (rawTarget.startsWith('entity:')) {
