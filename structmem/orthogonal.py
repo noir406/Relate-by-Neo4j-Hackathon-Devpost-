@@ -1,0 +1,1456 @@
+# -*- coding: utf-8 -*-
+"""Orthogonal State-Transition (.rl) Engine for StructMem on Neo4j Relate.
+
+Separates two orthogonal graph axes into independent portable `.rl` files:
+  - Axis X (`flow.rl`): live-authored or contract-extracted instance / funding-flow /
+    state-transition graph (`Entity`, `PaymentStream`, `StateNode`, typed edges,
+    counterfactual edge toggles, and per-stream evidence transitions).
+  - Axis Y (`rules.rl`): domain mechanism & evolution-rule pack (`Mechanism`,
+    `EVOLVES_TO`, `CONFUSABLE_WITH`), never mutated by single-case evidence.
+
+Orthogonal projection (`Flow.rl ⊗ Rules.rl`) computes an independent state machine
+for every `(InstanceUnit × RuleEdge)` cell, detects cross-contract entity cycles via
+native Relate Cypher `*2..6`, derives composite multi-hop product transitions
+(`PRODUCT_TRANSITION`), exports separate (`flow.rl`, `rules.rl`) or composite
+(`product.rl`) Neo4j Relate files, imports `.rl` files back live, and emits a 3D
+sphere fiber-bundle overlay (`sphere_overlay`) for bidirectional UI linkage.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Any
+
+import relate
+
+from structmem.evolution import (
+    CONFIRMED,
+    PENDING,
+    REFUTED,
+    REVIEWER_CONFLICT,
+    _AMBIGUOUS_SCOPE,
+    check_edges,
+)
+from structmem.store import RelateMemoryStore
+
+FLOW_EDGE_TYPES = frozenset({
+    "PAYS",
+    "SUBCONTRACTS_TO",
+    "SWEEPS_CASH_TO",
+    "CONTROLS",
+    "OWES_REFUND",
+    "TRANSITIONS_TO",
+})
+CYCLE_EDGE_TYPES = frozenset({"PAYS", "SUBCONTRACTS_TO", "SWEEPS_CASH_TO"})
+NODE_KINDS = frozenset({"Entity", "Stream", "State"})
+EVIDENCE_STATUSES = frozenset({"confirmed", "refuted"})
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:/\-]{1,80}$")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _clean_id(value: str, fallback: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return fallback
+    cleaned = re.sub(r"[^A-Za-z0-9_.:/\-]", "_", raw)[:80]
+    return cleaned or fallback
+
+
+def _canonical_cycle(nodes: list[str]) -> tuple[str, ...]:
+    core = nodes[:-1] if len(nodes) > 1 and nodes[0] == nodes[-1] else list(nodes)
+    if not core:
+        return ()
+    best = min(range(len(core)), key=lambda i: core[i:] + core[:i])
+    return tuple(core[best:] + core[:best])
+
+
+def _is_elementary(nodes: list[str]) -> bool:
+    if len(nodes) < 3 or nodes[0] != nodes[-1]:
+        return False
+    core = nodes[:-1]
+    return len(set(core)) == len(core)
+
+
+# ---------------------------------------------------------------------------
+# Built-in presets for live authoring & immediate verification
+# ---------------------------------------------------------------------------
+
+def preset_multistream_dispatch() -> dict[str, Any]:
+    """Exact A -> B -> C1/C2/C3 -> E -> D1/D2 multi-stream case (no false cross-stream pruning)."""
+    return {
+        "name": "Multi-Stream Dispatch (C1 / C2 / C3)",
+        "description": (
+            "Group A subsidiary B pays three labor-dispatch streams (C1 $12k Mar -> D1, "
+            "C2 $12k Mar -> D2, C3 $8k Apr -> D1) via intermediary E. "
+            "Refuting B17b on C1 must prune ONLY (C1, B17b) while keeping C2 and C3 open."
+        ),
+        "nodes": [
+            {"id": "A", "label": "Group A (Parent)", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {"id": "B", "label": "Subsidiary B (Payer)", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {"id": "E", "label": "Intermediary E (Dispatch Sub)", "kind": "Entity", "anchor_mechanism": "B17b"},
+            {"id": "D1", "label": "Branch D1 (Ultimate Payee)", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {"id": "D2", "label": "Branch D2 (Ultimate Payee)", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {
+                "id": "C1",
+                "label": "C1 · Mar $12,000 → E → D1",
+                "kind": "Stream",
+                "amount": "$12,000",
+                "period": "Mar",
+                "anchor_mechanism": "B37a",
+                "route": "B → E → D1",
+            },
+            {
+                "id": "C2",
+                "label": "C2 · Mar $12,000 → E → D2",
+                "kind": "Stream",
+                "amount": "$12,000",
+                "period": "Mar",
+                "anchor_mechanism": "B37a",
+                "route": "B → E → D2",
+            },
+            {
+                "id": "C3",
+                "label": "C3 · Apr $8,000 → E → D1",
+                "kind": "Stream",
+                "amount": "$8,000",
+                "period": "Apr",
+                "anchor_mechanism": "B37a",
+                "route": "B → E → D1",
+            },
+        ],
+        "edges": [
+            {"id": "e1", "from": "A", "to": "B", "type": "CONTROLS", "doc_id": "msa-01", "quote": "B is a wholly owned subsidiary of Group A.", "enabled": True},
+            {"id": "e2", "from": "B", "to": "E", "type": "PAYS", "stream_id": "C1", "doc_id": "batch-mar-1", "quote": "C1 ($12,000, Mar) paid by B through E dispatch sub to D1.", "enabled": True},
+            {"id": "e3", "from": "E", "to": "D1", "type": "PAYS", "stream_id": "C1", "doc_id": "batch-mar-1", "quote": "E forwards C1 ($12,000, Mar) to D1.", "enabled": True},
+            {"id": "e4", "from": "B", "to": "E", "type": "PAYS", "stream_id": "C2", "doc_id": "batch-mar-2", "quote": "C2 ($12,000, Mar) paid by B through E dispatch sub to D2.", "enabled": True},
+            {"id": "e5", "from": "E", "to": "D2", "type": "PAYS", "stream_id": "C2", "doc_id": "batch-mar-2", "quote": "E forwards C2 ($12,000, Mar) to D2.", "enabled": True},
+            {"id": "e6", "from": "B", "to": "E", "type": "PAYS", "stream_id": "C3", "doc_id": "batch-apr-1", "quote": "C3 ($8,000, Apr) paid by B through E dispatch sub to D1.", "enabled": True},
+            {"id": "e7", "from": "E", "to": "D1", "type": "PAYS", "stream_id": "C3", "doc_id": "batch-apr-1", "quote": "E forwards C3 ($8,000, Apr) to D1.", "enabled": True},
+        ],
+        "evidence": [
+            {
+                "id": "ev-c1-refute",
+                "unit_id": "C1",
+                "condition_id": "nominal_counterparty_controls_nothing",
+                "criterion_id": "",
+                "status": "refuted",
+                "quote": "For C1 only, Subsidiary B holds direct signatory authority and account mandate over the C1 refund escrow.",
+                "scope_mode": "explicit",
+            },
+        ],
+    }
+
+
+def preset_cross_contract_loop() -> dict[str, Any]:
+    """3-document cross-contract subcontracting & cash-sweep cycle (toggle Doc3 to test counterfactual)."""
+    return {
+        "name": "3-Doc Cross-Contract Cash-Sweep Loop",
+        "description": (
+            "Doc 1: Buyer pays Prime Contractor. Doc 2: Prime subcontracts to Field Sub. "
+            "Doc 3: Treasury agreement sweeps Field Sub receipts back into Buyer Holdings. "
+            "Toggle edge e3 (SWEEPS_CASH_TO) OFF to watch Relate Cypher *2..6 drop cycles from 1 to 0."
+        ),
+        "nodes": [
+            {"id": "BuyerHoldings", "label": "Buyer Holdings Ltd", "kind": "Entity", "anchor_mechanism": "B38"},
+            {"id": "PrimeCo", "label": "Prime Contractor Co", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {"id": "FieldSub", "label": "Field Subcontractor LLC", "kind": "Entity", "anchor_mechanism": "B17b"},
+            {
+                "id": "S1",
+                "label": "S1 · Supply Advance ($2.4M)",
+                "kind": "Stream",
+                "amount": "$2,400,000",
+                "period": "Q1",
+                "anchor_mechanism": "B37a",
+                "route": "BuyerHoldings → PrimeCo → FieldSub → BuyerHoldings",
+            },
+        ],
+        "edges": [
+            {
+                "id": "e1",
+                "from": "BuyerHoldings",
+                "to": "PrimeCo",
+                "type": "PAYS",
+                "stream_id": "S1",
+                "doc_id": "doc1-supply",
+                "quote": "Buyer Holdings Ltd shall pay $2,400,000 advance to Prime Contractor Co.",
+                "enabled": True,
+            },
+            {
+                "id": "e2",
+                "from": "PrimeCo",
+                "to": "FieldSub",
+                "type": "SUBCONTRACTS_TO",
+                "stream_id": "S1",
+                "doc_id": "doc2-subcontract",
+                "quote": "Prime Contractor Co subcontracts 100% of field delivery to Field Subcontractor LLC.",
+                "enabled": True,
+            },
+            {
+                "id": "e3",
+                "from": "FieldSub",
+                "to": "BuyerHoldings",
+                "type": "SWEEPS_CASH_TO",
+                "stream_id": "S1",
+                "doc_id": "doc3-treasury-sweep",
+                "quote": "All receivables collected by Field Subcontractor LLC are swept daily into Buyer Holdings Ltd master treasury.",
+                "enabled": True,
+            },
+        ],
+        "evidence": [],
+    }
+
+
+def preset_back_and_forth_outsourcing() -> dict[str, Any]:
+    """Back-and-forth subcontracting loop + finite-state workflow transition chain."""
+    return {
+        "name": "Back-and-Forth Subcontracting & State Transitions",
+        "description": (
+            "Circular subcontracting A -> B -> C -> A paired with an explicit payment-escrow "
+            "state machine (ADVANCE_PAID -> SUBCONTRACTED -> CASH_SWEPT -> RECOVERY_BLOCKED)."
+        ),
+        "nodes": [
+            {"id": "Alpha", "label": "Alpha Corp", "kind": "Entity", "anchor_mechanism": "B37a"},
+            {"id": "Beta", "label": "Beta Ops", "kind": "Entity", "anchor_mechanism": "B17b"},
+            {"id": "Gamma", "label": "Gamma Shell", "kind": "Entity", "anchor_mechanism": "B38"},
+            {"id": "ST_PAID", "label": "State: Advance Paid", "kind": "State", "anchor_mechanism": "B37a"},
+            {"id": "ST_SUB", "label": "State: Re-Subcontracted", "kind": "State", "anchor_mechanism": "B17b"},
+            {"id": "ST_LOOP", "label": "State: Circular Liability", "kind": "State", "anchor_mechanism": "B38"},
+        ],
+        "edges": [
+            {"id": "s1", "from": "Alpha", "to": "Beta", "type": "SUBCONTRACTS_TO", "doc_id": "sub-1", "quote": "Alpha subcontracts core module delivery to Beta Ops.", "enabled": True},
+            {"id": "s2", "from": "Beta", "to": "Gamma", "type": "SUBCONTRACTS_TO", "doc_id": "sub-2", "quote": "Beta Ops re-subcontracts module work to Gamma Shell.", "enabled": True},
+            {"id": "s3", "from": "Gamma", "to": "Alpha", "type": "SUBCONTRACTS_TO", "doc_id": "sub-3", "quote": "Gamma Shell outsources verification back to Alpha Corp.", "enabled": True},
+            {"id": "t1", "from": "ST_PAID", "to": "ST_SUB", "type": "TRANSITIONS_TO", "doc_id": "fsm", "quote": "Advance released before subcontractor lock-in.", "enabled": True},
+            {"id": "t2", "from": "ST_SUB", "to": "ST_LOOP", "type": "TRANSITIONS_TO", "doc_id": "fsm", "quote": "Circular subcontract closes back onto Alpha.", "enabled": True},
+        ],
+        "evidence": [],
+    }
+
+
+def preset_blank() -> dict[str, Any]:
+    return {
+        "name": "Blank State-Transition Graph",
+        "description": "Start from scratch: add Entity, Stream, or State nodes and directed transitions.",
+        "nodes": [],
+        "edges": [],
+        "evidence": [],
+    }
+
+
+PRESETS: dict[str, Any] = {
+    "multistream": preset_multistream_dispatch,
+    "cross-loop": preset_cross_contract_loop,
+    "subcontract-fsm": preset_back_and_forth_outsourcing,
+    "blank": preset_blank,
+}
+
+
+# ---------------------------------------------------------------------------
+# Axis X: Live State-Transition Graph backed by a real Relate `.rl` database
+# ---------------------------------------------------------------------------
+
+class StateFlowWorkbench:
+    """In-memory or file-backed Neo4j Relate State-Transition Graph (Axis X)."""
+
+    def __init__(self, initial: dict[str, Any] | None = None):
+        raw = preset_multistream_dispatch() if initial is None else initial
+        self._state: dict[str, Any] = self._normalize_state(raw)
+
+    @staticmethod
+    def _normalize_state(raw: dict[str, Any]) -> dict[str, Any]:
+        nodes: list[dict[str, Any]] = []
+        seen_nodes: set[str] = set()
+        for idx, n in enumerate(raw.get("nodes") or [], 1):
+            if not isinstance(n, dict):
+                continue
+            nid = _clean_id(n.get("id", ""), f"N{idx}")
+            if nid in seen_nodes:
+                continue
+            seen_nodes.add(nid)
+            kind = str(n.get("kind") or "Entity").strip()
+            if kind not in NODE_KINDS:
+                kind = "Entity"
+            nodes.append({
+                "id": nid,
+                "label": str(n.get("label") or nid).strip(),
+                "kind": kind,
+                "amount": str(n.get("amount") or "").strip(),
+                "period": str(n.get("period") or "").strip(),
+                "route": str(n.get("route") or "").strip(),
+                "anchor_mechanism": str(n.get("anchor_mechanism") or "B37a").strip() or "B37a",
+            })
+
+        edges: list[dict[str, Any]] = []
+        seen_edges: set[str] = set()
+        for idx, e in enumerate(raw.get("edges") or [], 1):
+            if not isinstance(e, dict):
+                continue
+            src = _clean_id(e.get("from", ""), "")
+            dst = _clean_id(e.get("to", ""), "")
+            if not src or not dst or src not in seen_nodes or dst not in seen_nodes:
+                continue
+            etype = str(e.get("type") or "PAYS").strip().upper()
+            if etype not in FLOW_EDGE_TYPES:
+                etype = "PAYS"
+            eid = _clean_id(e.get("id", ""), f"e{idx}")
+            while eid in seen_edges:
+                eid = f"{eid}_{idx}"
+            seen_edges.add(eid)
+            edges.append({
+                "id": eid,
+                "from": src,
+                "to": dst,
+                "type": etype,
+                "stream_id": str(e.get("stream_id") or "").strip(),
+                "doc_id": str(e.get("doc_id") or "live").strip(),
+                "quote": str(e.get("quote") or "").strip(),
+                "enabled": bool(e.get("enabled", True)),
+            })
+
+        evidence: list[dict[str, Any]] = []
+        seen_ev: set[str] = set()
+        for idx, ev in enumerate(raw.get("evidence") or [], 1):
+            if not isinstance(ev, dict):
+                continue
+            cid = str(ev.get("condition_id") or "").strip()
+            status = str(ev.get("status") or "").strip().lower()
+            if not cid or status not in EVIDENCE_STATUSES:
+                continue
+            ev_id = _clean_id(ev.get("id", ""), f"ev{idx}")
+            while ev_id in seen_ev:
+                ev_id = f"{ev_id}_{idx}"
+            seen_ev.add(ev_id)
+            evidence.append({
+                "id": ev_id,
+                "unit_id": str(ev.get("unit_id") or "").strip(),
+                "condition_id": cid,
+                "criterion_id": str(ev.get("criterion_id") or "").strip(),
+                "status": status,
+                "quote": str(ev.get("quote") or "").strip(),
+                "scope_mode": str(ev.get("scope_mode") or ("explicit" if ev.get("unit_id") else "unscoped")).strip(),
+            })
+
+        return {
+            "name": str(raw.get("name") or "Live State-Transition Graph").strip(),
+            "description": str(raw.get("description") or "").strip(),
+            "updated_at": str(raw.get("updated_at") or _utc_now()),
+            "nodes": nodes,
+            "edges": edges,
+            "evidence": evidence,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        return json.loads(json.dumps(self._state))
+
+    def load_preset(self, preset_id: str) -> dict[str, Any]:
+        if preset_id not in PRESETS:
+            raise ValueError(f"Unknown preset: {preset_id}")
+        self._state = self._normalize_state(PRESETS[preset_id]())
+        return self.snapshot()
+
+    def load_state(self, state: dict[str, Any]) -> dict[str, Any]:
+        self._state = self._normalize_state(state)
+        return self.snapshot()
+
+    def upsert_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        nid = _clean_id(payload.get("id", ""), "")
+        if not nid:
+            raise ValueError("Node id is required.")
+        kind = str(payload.get("kind") or "Entity").strip()
+        if kind not in NODE_KINDS:
+            raise ValueError(f"Unsupported node kind: {kind}")
+        node = {
+            "id": nid,
+            "label": str(payload.get("label") or nid).strip(),
+            "kind": kind,
+            "amount": str(payload.get("amount") or "").strip(),
+            "period": str(payload.get("period") or "").strip(),
+            "route": str(payload.get("route") or "").strip(),
+            "anchor_mechanism": str(payload.get("anchor_mechanism") or "B37a").strip() or "B37a",
+        }
+        nodes = [n for n in self._state["nodes"] if n["id"] != nid]
+        nodes.append(node)
+        self._state["nodes"] = nodes
+        self._state["updated_at"] = _utc_now()
+        return node
+
+    def delete_node(self, node_id: str) -> bool:
+        before = len(self._state["nodes"])
+        self._state["nodes"] = [n for n in self._state["nodes"] if n["id"] != node_id]
+        self._state["edges"] = [e for e in self._state["edges"] if e["from"] != node_id and e["to"] != node_id]
+        self._state["evidence"] = [ev for ev in self._state["evidence"] if ev["unit_id"] != node_id]
+        self._state["updated_at"] = _utc_now()
+        return len(self._state["nodes"]) < before
+
+    def upsert_edge(self, payload: dict[str, Any]) -> dict[str, Any]:
+        src = _clean_id(payload.get("from", ""), "")
+        dst = _clean_id(payload.get("to", ""), "")
+        node_ids = {n["id"] for n in self._state["nodes"]}
+        if src not in node_ids or dst not in node_ids:
+            raise ValueError("Both 'from' and 'to' must reference existing nodes.")
+        etype = str(payload.get("type") or "PAYS").strip().upper()
+        if etype not in FLOW_EDGE_TYPES:
+            raise ValueError(f"Unsupported edge type: {etype}")
+        eid = _clean_id(payload.get("id", ""), f"e{len(self._state['edges']) + 1}")
+        edge = {
+            "id": eid,
+            "from": src,
+            "to": dst,
+            "type": etype,
+            "stream_id": str(payload.get("stream_id") or "").strip(),
+            "doc_id": str(payload.get("doc_id") or "live").strip(),
+            "quote": str(payload.get("quote") or f"{src} -[{etype}]-> {dst}").strip(),
+            "enabled": bool(payload.get("enabled", True)),
+        }
+        edges = [e for e in self._state["edges"] if e["id"] != eid]
+        edges.append(edge)
+        self._state["edges"] = edges
+        self._state["updated_at"] = _utc_now()
+        return edge
+
+    def toggle_edge(self, edge_id: str, enabled: bool | None = None) -> dict[str, Any]:
+        for edge in self._state["edges"]:
+            if edge["id"] == edge_id:
+                edge["enabled"] = (not edge["enabled"]) if enabled is None else bool(enabled)
+                self._state["updated_at"] = _utc_now()
+                return dict(edge)
+        raise ValueError(f"Unknown edge id: {edge_id}")
+
+    def delete_edge(self, edge_id: str) -> bool:
+        before = len(self._state["edges"])
+        self._state["edges"] = [e for e in self._state["edges"] if e["id"] != edge_id]
+        self._state["updated_at"] = _utc_now()
+        return len(self._state["edges"]) < before
+
+    def add_evidence(self, payload: dict[str, Any]) -> dict[str, Any]:
+        cid = str(payload.get("condition_id") or "").strip()
+        status = str(payload.get("status") or "").strip().lower()
+        quote = str(payload.get("quote") or "").strip()
+        if not cid:
+            raise ValueError("condition_id is required.")
+        if status not in EVIDENCE_STATUSES:
+            raise ValueError("status must be 'confirmed' or 'refuted'.")
+        if not quote:
+            raise ValueError("quote is required.")
+        unit_id = str(payload.get("unit_id") or "").strip()
+        ev = {
+            "id": _clean_id(payload.get("id", ""), f"ev{len(self._state['evidence']) + 1}"),
+            "unit_id": unit_id,
+            "condition_id": cid,
+            "criterion_id": str(payload.get("criterion_id") or "").strip(),
+            "status": status,
+            "quote": quote,
+            "scope_mode": str(payload.get("scope_mode") or ("explicit" if unit_id else "unscoped")).strip(),
+        }
+        self._state["evidence"].append(ev)
+        self._state["updated_at"] = _utc_now()
+        return ev
+
+    def delete_evidence(self, ev_id: str) -> bool:
+        before = len(self._state["evidence"])
+        self._state["evidence"] = [e for e in self._state["evidence"] if e["id"] != ev_id]
+        self._state["updated_at"] = _utc_now()
+        return len(self._state["evidence"]) < before
+
+    def clear_evidence(self) -> None:
+        self._state["evidence"] = []
+        self._state["updated_at"] = _utc_now()
+
+    # -----------------------------------------------------------------------
+    # Native Neo4j Relate persistence & Cypher topology analysis
+    # -----------------------------------------------------------------------
+
+    def write_flow_db(self, db_path: str) -> None:
+        """Materialize Axis X state-transition graph into a real Neo4j Relate `.rl` database."""
+        with closing(relate.connect(db_path)) as conn:
+            conn.execute(
+                """
+                CREATE (:FlowMeta {
+                    id: 'meta',
+                    graph_role: 'state_flow',
+                    name: $name,
+                    description: $description,
+                    updated_at: $updated_at
+                })
+                """,
+                {
+                    "name": self._state["name"],
+                    "description": self._state["description"],
+                    "updated_at": self._state["updated_at"],
+                },
+            )
+            for node in self._state["nodes"]:
+                label = "Entity" if node["kind"] == "Entity" else ("PaymentStream" if node["kind"] == "Stream" else "StateNode")
+                conn.execute(
+                    f"""
+                    CREATE (:{label}:FlowNode {{
+                        id: $id,
+                        label: $label,
+                        kind: $kind,
+                        amount: $amount,
+                        period: $period,
+                        route: $route,
+                        anchor_mechanism: $anchor
+                    }})
+                    """,
+                    {
+                        "id": node["id"],
+                        "label": node["label"],
+                        "kind": node["kind"],
+                        "amount": node["amount"],
+                        "period": node["period"],
+                        "route": node["route"],
+                        "anchor": node["anchor_mechanism"],
+                    },
+                )
+            for edge in self._state["edges"]:
+                rel_type = edge["type"] if edge["enabled"] else "DISABLED_FLOW_EDGE"
+                conn.execute(
+                    f"""
+                    MATCH (a:FlowNode {{id: $src}}), (b:FlowNode {{id: $dst}})
+                    CREATE (a)-[:{rel_type} {{
+                        id: $id,
+                        orig_type: $orig_type,
+                        stream_id: $stream_id,
+                        doc_id: $doc_id,
+                        quote: $quote,
+                        enabled: $enabled
+                    }}]->(b)
+                    """,
+                    {
+                        "src": edge["from"],
+                        "dst": edge["to"],
+                        "id": edge["id"],
+                        "orig_type": edge["type"],
+                        "stream_id": edge["stream_id"],
+                        "doc_id": edge["doc_id"],
+                        "quote": edge["quote"],
+                        "enabled": 1 if edge["enabled"] else 0,
+                    },
+                )
+            for ev in self._state["evidence"]:
+                conn.execute(
+                    """
+                    CREATE (:EvidenceEvent {
+                        id: $id,
+                        unit_id: $unit_id,
+                        condition_id: $condition_id,
+                        criterion_id: $criterion_id,
+                        status: $status,
+                        quote: $quote,
+                        scope_mode: $scope_mode
+                    })
+                    """,
+                    ev,
+                )
+                if ev["unit_id"]:
+                    conn.execute(
+                        """
+                        MATCH (n:FlowNode {id: $uid}), (e:EvidenceEvent {id: $eid})
+                        CREATE (n)-[:HAS_EVIDENCE]->(e)
+                        """,
+                        {"uid": ev["unit_id"], "eid": ev["id"]},
+                    )
+
+    def analyze_topology_in_relate(self, max_hops: int = 6) -> dict[str, Any]:
+        """Run native Relate Cypher variable-length path queries on Axis X."""
+        hops = max(2, min(int(max_hops), 6))
+        with closing(relate.connect(":memory:")) as conn:
+            # Materialize in-memory Relate graph for pure native Cypher evaluation
+            for node in self._state["nodes"]:
+                label = "Entity" if node["kind"] == "Entity" else ("PaymentStream" if node["kind"] == "Stream" else "StateNode")
+                conn.execute(
+                    f"CREATE (:{label}:FlowNode {{id: $id, label: $label, kind: $kind}})",
+                    {"id": node["id"], "label": node["label"], "kind": node["kind"]},
+                )
+            for edge in self._state["edges"]:
+                if not edge["enabled"]:
+                    continue
+                conn.execute(
+                    f"""
+                    MATCH (a:FlowNode {{id: $src}}), (b:FlowNode {{id: $dst}})
+                    CREATE (a)-[:{edge['type']} {{
+                        id: $id, stream_id: $stream_id, doc_id: $doc_id, quote: $quote
+                    }}]->(b)
+                    """,
+                    {
+                        "src": edge["from"],
+                        "dst": edge["to"],
+                        "id": edge["id"],
+                        "stream_id": edge["stream_id"],
+                        "doc_id": edge["doc_id"],
+                        "quote": edge["quote"],
+                    },
+                )
+
+            # 1. Native Relate Cypher cycle detection (*2..hops)
+            cycle_rows = conn.execute(
+                f"""
+                MATCH p = (a:FlowNode)-[:PAYS|SUBCONTRACTS_TO|SWEEPS_CASH_TO|TRANSITIONS_TO*2..{hops}]->(a)
+                RETURN [n IN nodes(p) | n.id] AS nodes,
+                       [n IN nodes(p) | n.label] AS labels,
+                       [r IN relationships(p) | type(r)] AS edge_types,
+                       [r IN relationships(p) | r.doc_id] AS doc_ids,
+                       [r IN relationships(p) | r.quote] AS quotes,
+                       length(p) AS hops
+                """
+            ).fetchall()
+
+            cycles: list[dict[str, Any]] = []
+            seen_cycles: set[tuple[str, ...]] = set()
+            for r in cycle_rows:
+                nodes = list(r["nodes"])
+                if not _is_elementary(nodes):
+                    continue
+                sig = _canonical_cycle(nodes)
+                if sig in seen_cycles:
+                    continue
+                seen_cycles.add(sig)
+                etypes = list(r["edge_types"])
+                docs = [d for d in r["doc_ids"] if d]
+                if "SWEEPS_CASH_TO" in etypes:
+                    ckind = "circular_outsourcing_cash_loop"
+                elif set(etypes) == {"SUBCONTRACTS_TO"}:
+                    ckind = "back_and_forth_subcontracting_loop"
+                elif set(etypes) == {"TRANSITIONS_TO"}:
+                    ckind = "state_transition_cycle"
+                else:
+                    ckind = "circular_flow_loop"
+                cycles.append({
+                    "id": f"CYCLE:{'->'.join(sig)}",
+                    "kind": ckind,
+                    "nodes": nodes,
+                    "labels": list(r["labels"]),
+                    "edge_types": etypes,
+                    "doc_ids": list(dict.fromkeys(docs)),
+                    "cross_document": len(set(docs)) > 1,
+                    "hops": int(r["hops"]),
+                    "quotes": [q for q in r["quotes"] if q],
+                })
+
+            # 2. Multi-hop subcontracting chains
+            sub_rows = conn.execute(
+                f"""
+                MATCH p = (a:Entity)-[:SUBCONTRACTS_TO*2..{hops}]->(b:Entity)
+                WHERE a.id <> b.id
+                RETURN [n IN nodes(p) | n.id] AS nodes,
+                       [r IN relationships(p) | r.doc_id] AS doc_ids,
+                       length(p) AS depth
+                """
+            ).fetchall()
+            sub_chains: list[dict[str, Any]] = []
+            seen_sub: set[tuple[str, ...]] = set()
+            for r in sub_rows:
+                nodes = list(r["nodes"])
+                if len(set(nodes)) != len(nodes):
+                    continue
+                key = tuple(nodes)
+                if key in seen_sub:
+                    continue
+                seen_sub.add(key)
+                sub_chains.append({
+                    "nodes": nodes,
+                    "depth": int(r["depth"]),
+                    "doc_ids": list(dict.fromkeys(d for d in r["doc_ids"] if d)),
+                })
+
+            # 3. Finite-state transition chains
+            fsm_rows = conn.execute(
+                f"""
+                MATCH p = (a:StateNode)-[:TRANSITIONS_TO*1..{hops}]->(b:StateNode)
+                RETURN [n IN nodes(p) | n.id] AS nodes,
+                       [r IN relationships(p) | r.quote] AS quotes,
+                       length(p) AS hops
+                """
+            ).fetchall()
+            state_chains = [
+                {"nodes": list(r["nodes"]), "quotes": list(r["quotes"]), "hops": int(r["hops"])}
+                for r in fsm_rows
+                if len(set(r["nodes"])) == len(r["nodes"])
+            ]
+
+        return {
+            "cycles": cycles,
+            "subcontract_chains": sub_chains,
+            "state_chains": state_chains,
+            "active_edge_count": sum(1 for e in self._state["edges"] if e["enabled"]),
+            "disabled_edge_count": sum(1 for e in self._state["edges"] if not e["enabled"]),
+        }
+
+    # -----------------------------------------------------------------------
+    # Orthogonal Projection: Flow.rl ⊗ Rules.rl
+    # -----------------------------------------------------------------------
+
+    def project_onto_rules(self, rules_store: RelateMemoryStore) -> dict[str, Any]:
+        """Compute the Orthogonal Product Graph (`Axis X flow.rl ⊗ Axis Y rules.rl`)."""
+        topo = self.analyze_topology_in_relate()
+        mechanisms = rules_store.list_mechanisms()
+        mech_ids = {m["id"] for m in mechanisms}
+        mech_map = {m["id"]: m for m in mechanisms}
+
+        # Pull all Y-axis EVOLVES_TO rules cleanly (never mutating rules_store)
+        raw_edges = rules_store._rows(
+            """
+            MATCH (a:Mechanism)-[r:EVOLVES_TO]->(b:Mechanism)
+            RETURN a.id AS from_id, b.id AS to_id, r.condition_id AS condition_id,
+                   r.trigger AS trigger, r.evidence_note AS evidence_note,
+                   r.contract_json AS contract_json
+            ORDER BY a.id, b.id
+            """
+        )
+        rules_by_from: dict[str, list[dict[str, Any]]] = {}
+        all_rules: list[dict[str, Any]] = []
+        for row in raw_edges:
+            contract = json.loads(row["contract_json"]) if row.get("contract_json") else {}
+            rule = {
+                "from_id": row["from_id"],
+                "to_id": row["to_id"],
+                "condition_id": row["condition_id"] or f"{row['from_id']}_to_{row['to_id']}",
+                "trigger": row["trigger"] or "",
+                "evidence_note": row["evidence_note"] or "",
+                "contract": contract,
+            }
+            all_rules.append(rule)
+            rules_by_from.setdefault(rule["from_id"], []).append(rule)
+
+        # Pick default anchor mechanism that actually exists in the loaded Y-axis rules.rl
+        default_anchor = "B37a" if "B37a" in mech_ids else (all_rules[0]["from_id"] if all_rules else (mechanisms[0]["id"] if mechanisms else ""))
+        loop_anchor = "B38" if "B38" in mech_ids else default_anchor
+
+        # Build Axis X Instance Units (Streams + Detected Cycles + Explicit State Nodes)
+        units: list[dict[str, Any]] = []
+        stream_nodes = [n for n in self._state["nodes"] if n["kind"] == "Stream"]
+        state_nodes = [n for n in self._state["nodes"] if n["kind"] == "State"]
+        for s in stream_nodes:
+            anchor = s["anchor_mechanism"] if s["anchor_mechanism"] in mech_ids else default_anchor
+            units.append({
+                "unit_id": s["id"],
+                "label": s["label"],
+                "unit_kind": "Stream",
+                "anchor_mechanism": anchor,
+                "amount": s["amount"],
+                "period": s["period"],
+                "route": s["route"],
+            })
+        for cyc in topo["cycles"]:
+            units.append({
+                "unit_id": cyc["id"],
+                "label": f"Loop ({cyc['hops']} hops): {' → '.join(cyc['nodes'])}",
+                "unit_kind": "Cycle",
+                "anchor_mechanism": loop_anchor,
+                "cross_document": cyc["cross_document"],
+                "cycle_kind": cyc["kind"],
+                "route": " → ".join(cyc["nodes"]),
+                "quotes": cyc["quotes"],
+            })
+        for st in state_nodes:
+            anchor = st["anchor_mechanism"] if st["anchor_mechanism"] in mech_ids else default_anchor
+            units.append({
+                "unit_id": st["id"],
+                "label": st["label"],
+                "unit_kind": "State",
+                "anchor_mechanism": anchor,
+                "route": "",
+            })
+        if not units and self._state["nodes"]:
+            first = self._state["nodes"][0]
+            anchor = first["anchor_mechanism"] if first["anchor_mechanism"] in mech_ids else default_anchor
+            units.append({
+                "unit_id": first["id"],
+                "label": first["label"],
+                "unit_kind": first["kind"],
+                "anchor_mechanism": anchor,
+                "route": "",
+            })
+
+        # Select candidate Y-axis rules relevant to the active anchors (keep clean & focused)
+        active_anchors = list(dict.fromkeys(u["anchor_mechanism"] for u in units if u["anchor_mechanism"]))
+        candidate_rules: list[dict[str, Any]] = []
+        seen_cids: set[str] = set()
+        for anc in active_anchors:
+            for r in rules_by_from.get(anc, []):
+                if r["condition_id"] not in seen_cids:
+                    seen_cids.add(r["condition_id"])
+                    candidate_rules.append(r)
+        if not candidate_rules:
+            candidate_rules = all_rules[:6]
+
+        # Build synthetic text corpus from all enabled edges + evidence quotes so check_edges verbatim check works cleanly
+        corpus_parts = [self._state["name"], self._state["description"]]
+        corpus_parts.extend(e["quote"] for e in self._state["edges"] if e["enabled"] and e["quote"])
+        corpus_parts.extend(ev["quote"] for ev in self._state["evidence"] if ev["quote"])
+        corpus_text = "\n".join(corpus_parts)
+
+        unit_ids = [u["unit_id"] for u in units]
+        unit_id_map = {uid.casefold(): uid for uid in unit_ids}
+
+        # Evaluate each orthogonal cell (Unit × Rule) independently!
+        cells: list[dict[str, Any]] = []
+        product_transitions: list[dict[str, Any]] = []
+        mechanism_badges: dict[str, dict[str, Any]] = {}
+
+        def _bump_badge(mech_id: str, state: str) -> None:
+            if not mech_id:
+                return
+            b = mechanism_badges.setdefault(mech_id, {
+                "mechanism_id": mech_id,
+                "open": 0,
+                "confirmed": 0,
+                "refuted": 0,
+                "conflict": 0,
+                "ambiguous": 0,
+                "cycle_alerts": 0,
+            })
+            if state == "CYCLE_ALERT":
+                b["cycle_alerts"] += 1
+            elif state == "CONFIRMED":
+                b["confirmed"] += 1
+            elif state == "REFUTED":
+                b["refuted"] += 1
+            elif state == "CONFLICT":
+                b["conflict"] += 1
+            elif state == "SCOPE_AMBIGUOUS":
+                b["ambiguous"] += 1
+            else:
+                b["open"] += 1
+
+        for unit in units:
+            uid = unit["unit_id"]
+            # Filter rules whose from_id matches this unit's anchor (or fallback to all candidate_rules)
+            unit_rules = [r for r in candidate_rules if r["from_id"] == unit["anchor_mechanism"]] or candidate_rules
+            for rule in unit_rules:
+                cid = rule["condition_id"]
+                matched_obs: list[dict[str, Any]] = []
+                ambiguous_quotes: list[str] = []
+
+                for ev in self._state["evidence"]:
+                    if ev["condition_id"] != cid:
+                        continue
+                    q = ev["quote"]
+                    if _AMBIGUOUS_SCOPE.search(q) or ev.get("scope_mode") == "ambiguous":
+                        ambiguous_quotes.append(q)
+                        continue
+                    target_u = ev.get("unit_id", "").strip()
+                    if target_u and target_u.casefold() in unit_id_map:
+                        if unit_id_map[target_u.casefold()] == uid:
+                            matched_obs.append({
+                                "criterion_id": ev["criterion_id"],
+                                "status": ev["status"],
+                                "quote": q,
+                            })
+                        continue
+                    # Unscoped: bind ONLY if quote uniquely names this single unit
+                    mentioned = [u_id for u_id in unit_ids if re.search(rf"(?<!\w){re.escape(u_id)}(?!\w)", q, re.I)]
+                    if len(mentioned) == 1 and mentioned[0] == uid:
+                        matched_obs.append({
+                            "criterion_id": ev["criterion_id"],
+                            "status": ev["status"],
+                            "quote": q,
+                        })
+                    elif len(mentioned) != 1:
+                        ambiguous_quotes.append(q)
+
+                # Evaluate through the exact StructMem evolution contract
+                edge_row = {
+                    "to_id": rule["to_id"],
+                    "condition_id": cid,
+                    "trigger": rule["trigger"],
+                    "evidence_note": rule["evidence_note"],
+                    "contract": rule["contract"],
+                }
+                scoped_ev = {cid: {"observations": matched_obs}} if matched_obs else {}
+                [checked] = check_edges([edge_row], corpus_text, scoped_ev)
+
+                # Derive orthogonal product state
+                if unit["unit_kind"] == "Cycle" and not matched_obs:
+                    state = "CYCLE_ALERT"
+                    verdict = "cross_contract_cycle_detected"
+                    reason = (
+                        f"Native Relate Cypher *2..6 detected {unit['cycle_kind']} ({unit['route']}); "
+                        f"projected onto {rule['from_id']} → {rule['to_id']}."
+                    )
+                elif checked["trigger_status"] == REVIEWER_CONFLICT:
+                    state = "CONFLICT"
+                    verdict = checked["acceptance_verdict"]
+                    reason = checked["acceptance_reason"]
+                elif checked["trigger_status"] == REFUTED:
+                    state = "REFUTED"
+                    verdict = checked["acceptance_verdict"]
+                    reason = f"Scoped refutation pruned ONLY ({uid} ⊗ {rule['to_id']}); sibling units stay unaffected."
+                elif checked["trigger_status"] == CONFIRMED:
+                    state = "CONFIRMED"
+                    verdict = checked["acceptance_verdict"]
+                    reason = checked["acceptance_reason"]
+                elif ambiguous_quotes and not matched_obs:
+                    state = "SCOPE_AMBIGUOUS"
+                    verdict = "scope_clarification_required"
+                    reason = (
+                        f"Evidence does not uniquely bind to {uid}; pruning blocked until scope is clarified."
+                    )
+                else:
+                    state = "OPEN"
+                    verdict = checked["acceptance_verdict"]
+                    reason = checked["acceptance_reason"]
+
+                cell_id = f"{uid}⊗{rule['from_id']}->{rule['to_id']}"
+                cell = {
+                    "id": cell_id,
+                    "unit_id": uid,
+                    "unit_label": unit["label"],
+                    "unit_kind": unit["unit_kind"],
+                    "rule_from": rule["from_id"],
+                    "rule_to": rule["to_id"],
+                    "condition_id": cid,
+                    "trigger": rule["trigger"],
+                    "state": state,
+                    "trigger_status": checked["trigger_status"],
+                    "verdict": verdict,
+                    "reason": reason,
+                    "quotes": checked["source_quotes"] or ambiguous_quotes or unit.get("quotes", []),
+                    "conflict_quotes": checked["conflict_quotes"],
+                }
+                cells.append(cell)
+                _bump_badge(rule["from_id"], state)
+                _bump_badge(rule["to_id"], state)
+
+                # Record intra-cell state transition (OPEN -> state)
+                if state != "OPEN":
+                    product_transitions.append({
+                        "id": f"pt:{cell_id}",
+                        "kind": "evidence_transition" if state in ("CONFIRMED", "REFUTED", "CONFLICT", "SCOPE_AMBIGUOUS") else "cycle_projection",
+                        "unit_id": uid,
+                        "from_node": f"{uid}⊗{rule['from_id']}[OPEN]",
+                        "to_node": f"{uid}⊗{rule['to_id']}[{state}]",
+                        "from_cell": cell_id,
+                        "to_cell": cell_id,
+                        "from_state": "OPEN",
+                        "to_state": state,
+                        "rule_edge": f"{rule['from_id']} → {rule['to_id']}",
+                        "condition_id": cid,
+                        "quote": (cell["quotes"] or [""])[0],
+                    })
+
+                # Derive composite 2nd-hop product transition ONLY when this cell is CONFIRMED or CYCLE_ALERT!
+                if state in ("CONFIRMED", "CYCLE_ALERT"):
+                    for next_rule in rules_by_from.get(rule["to_id"], []):
+                        if next_rule["to_id"] == rule["from_id"]:
+                            continue
+                        next_cell_id = f"{uid}⊗{next_rule['from_id']}->{next_rule['to_id']}"
+                        product_transitions.append({
+                            "id": f"pt:hop2:{uid}:{rule['to_id']}->{next_rule['to_id']}",
+                            "kind": "composite_second_hop",
+                            "unit_id": uid,
+                            "from_node": f"{uid}⊗{rule['to_id']}[{state}]",
+                            "to_node": f"{uid}⊗{next_rule['to_id']}[ACTIVATED]",
+                            "from_cell": cell_id,
+                            "to_cell": next_cell_id,
+                            "from_state": state,
+                            "to_state": "ACTIVATED",
+                            "rule_edge": f"{next_rule['from_id']} → {next_rule['to_id']}",
+                            "condition_id": next_rule["condition_id"],
+                            "quote": f"Activated exclusively on {uid} because ({uid} ⊗ {rule['to_id']}) reached {state}.",
+                        })
+
+        # Also add explicit FSM state transitions projected orthogonally onto their anchored mechanisms
+        node_map = {n["id"]: n for n in self._state["nodes"]}
+        for edge in self._state["edges"]:
+            if not edge["enabled"] or edge["type"] != "TRANSITIONS_TO":
+                continue
+            src_n = node_map.get(edge["from"], {})
+            dst_n = node_map.get(edge["to"], {})
+            src_m = src_n.get("anchor_mechanism") if src_n.get("anchor_mechanism") in mech_ids else default_anchor
+            dst_m = dst_n.get("anchor_mechanism") if dst_n.get("anchor_mechanism") in mech_ids else default_anchor
+            product_transitions.append({
+                "id": f"pt:fsm:{edge['id']}",
+                "kind": "fsm_transition",
+                "unit_id": edge["from"],
+                "from_node": f"{edge['from']}⊗{src_m}",
+                "to_node": f"{edge['to']}⊗{dst_m}",
+                "from_cell": f"{edge['from']}⊗{src_m}",
+                "to_cell": f"{edge['to']}⊗{dst_m}",
+                "from_state": edge["from"],
+                "to_state": edge["to"],
+                "rule_edge": f"{src_m} → {dst_m}",
+                "condition_id": edge["id"],
+                "quote": edge["quote"],
+            })
+
+        # Compute badge severity & 3D Sphere Fiber-Bundle Overlay
+        for mech_id, b in mechanism_badges.items():
+            if b["cycle_alerts"] or b["confirmed"]:
+                b["severity"] = "high"
+            elif b["conflict"] or b["ambiguous"]:
+                b["severity"] = "warn"
+            elif b["open"]:
+                b["severity"] = "open"
+            else:
+                b["severity"] = "safe"
+            parts = []
+            if b["cycle_alerts"]:
+                parts.append(f"{b['cycle_alerts']}⟳")
+            if b["confirmed"]:
+                parts.append(f"{b['confirmed']}!")
+            if b["conflict"]:
+                parts.append(f"{b['conflict']}⚡")
+            if b["ambiguous"]:
+                parts.append(f"{b['ambiguous']}?")
+            if b["open"]:
+                parts.append(f"{b['open']}○")
+            if b["refuted"]:
+                parts.append(f"{b['refuted']}✗")
+            b["tag"] = " ".join(parts)
+
+        # Build orbital satellites on the 3D sphere (r = 1.18 above anchored mechanism)
+        by_anchor: dict[str, list[dict[str, Any]]] = {}
+        for u in units:
+            by_anchor.setdefault(u["anchor_mechanism"], []).append(u)
+
+        satellites: list[dict[str, Any]] = []
+        fiber_edges: list[dict[str, Any]] = []
+        for anc, group in by_anchor.items():
+            if anc not in mech_ids:
+                continue
+            for idx, u in enumerate(group):
+                u_cells = [c for c in cells if c["unit_id"] == u["unit_id"]]
+                states = {c["state"] for c in u_cells}
+                if "CYCLE_ALERT" in states:
+                    u_state = "CYCLE_ALERT"
+                elif "CONFLICT" in states:
+                    u_state = "CONFLICT"
+                elif "CONFIRMED" in states:
+                    u_state = "CONFIRMED"
+                elif "SCOPE_AMBIGUOUS" in states:
+                    u_state = "SCOPE_AMBIGUOUS"
+                elif states and states == {"REFUTED"}:
+                    u_state = "REFUTED"
+                else:
+                    u_state = "OPEN"
+                satellites.append({
+                    "id": u["unit_id"],
+                    "label": u["label"],
+                    "kind": u["unit_kind"],
+                    "anchor_mechanism": anc,
+                    "state": u_state,
+                    "orbit_index": idx,
+                    "orbit_total": len(group),
+                    "route": u.get("route", ""),
+                    "cells": [
+                        {"rule": f"{c['rule_from']} → {c['rule_to']}", "state": c["state"], "verdict": c["verdict"], "reason": c["reason"]}
+                        for c in u_cells
+                    ],
+                })
+                # Radial fiber projection line (Satellite ⊥ Anchor Mechanism)
+                fiber_edges.append({
+                    "kind": "orthogonal_projection",
+                    "from_satellite": u["unit_id"],
+                    "to_mechanism": anc,
+                    "state": u_state,
+                })
+                # Geodesic orbital arc from Satellite to each target Rule Mechanism
+                for c in u_cells:
+                    if c["rule_to"] in mech_ids:
+                        fiber_edges.append({
+                            "kind": "product_rule_arc",
+                            "from_satellite": u["unit_id"],
+                            "to_mechanism": c["rule_to"],
+                            "state": c["state"],
+                            "label": f"{u['unit_id']} ⊗ {c['rule_to']} [{c['state']}]",
+                        })
+
+        return {
+            "flow": self.snapshot(),
+            "rules_pack": dict(rules_store.pack),
+            "topology": topo,
+            "units": units,
+            "rules": [
+                {
+                    "from_id": r["from_id"],
+                    "to_id": r["to_id"],
+                    "condition_id": r["condition_id"],
+                    "trigger": r["trigger"],
+                    "to_name": mech_map.get(r["to_id"], {}).get("name", r["to_id"]),
+                }
+                for r in candidate_rules
+            ],
+            "cells": cells,
+            "product_transitions": product_transitions,
+            "summary": {
+                "unit_count": len(units),
+                "rule_count": len(candidate_rules),
+                "cell_count": len(cells),
+                "cycle_count": len(topo["cycles"]),
+                "transition_count": len(product_transitions),
+                "open_cells": sum(1 for c in cells if c["state"] == "OPEN"),
+                "confirmed_cells": sum(1 for c in cells if c["state"] == "CONFIRMED"),
+                "refuted_cells": sum(1 for c in cells if c["state"] == "REFUTED"),
+                "conflict_cells": sum(1 for c in cells if c["state"] == "CONFLICT"),
+                "ambiguous_cells": sum(1 for c in cells if c["state"] == "SCOPE_AMBIGUOUS"),
+                "cycle_alert_cells": sum(1 for c in cells if c["state"] == "CYCLE_ALERT"),
+            },
+            "sphere_overlay": {
+                "mechanism_badges": mechanism_badges,
+                "satellites": satellites,
+                "fiber_edges": fiber_edges,
+            },
+        }
+
+    # -----------------------------------------------------------------------
+    # Real Binary `.rl` Exports: Separate (`flow.rl`, `rules.rl`) + Orthogonal (`product.rl`)
+    # -----------------------------------------------------------------------
+
+    def export_flow_rl_bytes(self) -> bytes:
+        """Export Axis X (State-Transition / Flow Graph) as a standalone Neo4j Relate `.rl` file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "flow.rl")
+            self.write_flow_db(path)
+            return Path(path).read_bytes()
+
+    @staticmethod
+    def _copy_rules_axis(rules_store: RelateMemoryStore, conn: Any, *, graph_role: str = "mechanism_rules") -> None:
+        """Copy Axis Y (`MechanismPack`, `Mechanism`, `EVOLVES_TO`, `CONFUSABLE_WITH`, `Axiom`) faithfully."""
+        pack = rules_store.pack
+        conn.execute(
+            "CREATE (:MechanismPack {id: $pid, version: $ver, graph_role: $role})",
+            {"pid": pack.get("id", "rules"), "ver": pack.get("version", "1.0"), "role": graph_role},
+        )
+        for m in rules_store._rows(
+            "MATCH (m:Mechanism) RETURN m.id AS id, m.name AS name, m.summary AS summary, "
+            "m.domain_id AS domain_id, m.domain_name AS domain_name, "
+            "m.required_evidence_json AS req_json, m.route_groups_json AS route_json, m.assessor AS assessor"
+        ):
+            conn.execute(
+                """
+                CREATE (:Mechanism {
+                    id: $id, name: $name, summary: $summary,
+                    domain_id: $domain_id, domain_name: $domain_name,
+                    required_evidence_json: $req_json,
+                    route_groups_json: $route_json,
+                    assessor: $assessor
+                })
+                """,
+                {
+                    "id": m["id"],
+                    "name": m["name"] or m["id"],
+                    "summary": m["summary"] or "",
+                    "domain_id": m["domain_id"] or "",
+                    "domain_name": m["domain_name"] or "",
+                    "req_json": m["req_json"] or "[]",
+                    "route_json": m["route_json"] or "[]",
+                    "assessor": m["assessor"] or "",
+                },
+            )
+        for e in rules_store._rows(
+            "MATCH (a:Mechanism)-[r:EVOLVES_TO]->(b:Mechanism) "
+            "RETURN a.id AS src, b.id AS dst, r.prob AS prob, r.condition_id AS cid, r.trigger AS trig, "
+            "r.evidence_note AS note, r.contract_json AS cj"
+        ):
+            conn.execute(
+                """
+                MATCH (a:Mechanism {id: $src}), (b:Mechanism {id: $dst})
+                CREATE (a)-[:EVOLVES_TO {
+                    prob: $prob, condition_id: $cid, trigger: $trig,
+                    evidence_note: $note, contract_json: $cj
+                }]->(b)
+                """,
+                {
+                    "src": e["src"],
+                    "dst": e["dst"],
+                    "prob": e["prob"],
+                    "cid": e["cid"] or "",
+                    "trig": e["trig"] or "",
+                    "note": e["note"] or "",
+                    "cj": e["cj"],
+                },
+            )
+        for c in rules_store._rows(
+            "MATCH (a:Mechanism)-[r:CONFUSABLE_WITH]->(b:Mechanism) "
+            "RETURN a.id AS src, b.id AS dst, r.shared_surface AS surf, "
+            "r.source_required_evidence AS sreq, r.target_required_evidence AS treq, "
+            "r.separator_question AS sep"
+        ):
+            conn.execute(
+                """
+                MATCH (a:Mechanism {id: $src}), (b:Mechanism {id: $dst})
+                CREATE (a)-[:CONFUSABLE_WITH {
+                    shared_surface: $surf,
+                    source_required_evidence: $sreq,
+                    target_required_evidence: $treq,
+                    separator_question: $sep
+                }]->(b)
+                """,
+                {
+                    "src": c["src"],
+                    "dst": c["dst"],
+                    "surf": c["surf"] or "",
+                    "sreq": c["sreq"] or "",
+                    "treq": c["treq"] or "",
+                    "sep": c["sep"] or "",
+                },
+            )
+        for ax in rules_store._rows(
+            "MATCH (a:Axiom)-[:VERIFIES]->(m:Mechanism) "
+            "RETURN m.id AS mid, a.id AS id, a.rule_version AS rv, a.name AS name, "
+            "a.verifier_kind AS vk, a.implemented AS imp, a.lean_def AS ld, a.summary AS summary, a.slots_json AS sj"
+        ):
+            conn.execute(
+                """
+                MATCH (m:Mechanism {id: $mid})
+                CREATE (:Axiom {
+                    id: $id, rule_version: $rv, name: $name, verifier_kind: $vk,
+                    implemented: $imp, lean_def: $ld, summary: $summary, slots_json: $sj
+                })-[:VERIFIES]->(m)
+                """,
+                ax,
+            )
+
+    @staticmethod
+    def export_rules_rl_bytes(rules_store: RelateMemoryStore) -> bytes:
+        """Export Axis Y (Clean Mechanism Rule Pack, zero instance contamination) as a `.rl` file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "rules.rl")
+            with closing(relate.connect(path)) as conn:
+                StateFlowWorkbench._copy_rules_axis(rules_store, conn, graph_role="mechanism_rules")
+            return Path(path).read_bytes()
+
+    def export_product_rl_bytes(self, rules_store: RelateMemoryStore) -> bytes:
+        """Export the Orthogonal Product Graph (`Flow.rl ⊗ Rules.rl`) with composite transitions."""
+        proj = self.project_onto_rules(rules_store)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "orthogonal_product.rl")
+            # Write Axis X first
+            self.write_flow_db(path)
+            with closing(relate.connect(path)) as conn:
+                # Mark as orthogonal product
+                conn.execute(
+                    "MATCH (m:FlowMeta {id: 'meta'}) SET m.graph_role = 'orthogonal_product', m.rules_pack = $rp",
+                    {"rp": rules_store.pack["id"]},
+                )
+                self._copy_rules_axis(rules_store, conn, graph_role="orthogonal_product")
+
+                # Write Orthogonal Product State nodes & projection links (ON_INSTANCE ⊥ ON_RULE)
+                for cell in proj["cells"]:
+                    conn.execute(
+                        """
+                        CREATE (:ProductState {
+                            id: $id,
+                            unit_id: $unit_id,
+                            unit_kind: $unit_kind,
+                            rule_from: $rule_from,
+                            rule_to: $rule_to,
+                            condition_id: $condition_id,
+                            state: $state,
+                            verdict: $verdict,
+                            reason: $reason
+                        })
+                        """,
+                        {
+                            "id": cell["id"],
+                            "unit_id": cell["unit_id"],
+                            "unit_kind": cell["unit_kind"],
+                            "rule_from": cell["rule_from"],
+                            "rule_to": cell["rule_to"],
+                            "condition_id": cell["condition_id"],
+                            "state": cell["state"],
+                            "verdict": cell["verdict"],
+                            "reason": cell["reason"],
+                        },
+                    )
+                    conn.execute(
+                        """
+                        MATCH (p:ProductState {id: $pid}), (f:FlowNode {id: $uid})
+                        CREATE (p)-[:ON_INSTANCE]->(f)
+                        """,
+                        {"pid": cell["id"], "uid": cell["unit_id"]},
+                    )
+                    conn.execute(
+                        """
+                        MATCH (p:ProductState {id: $pid}), (m:Mechanism {id: $mid})
+                        CREATE (p)-[:ON_RULE {role: 'target', state: $state}]->(m)
+                        """,
+                        {"pid": cell["id"], "mid": cell["rule_to"], "state": cell["state"]},
+                    )
+
+                # Write Composite Product Transition Edges
+                for pt in proj["product_transitions"]:
+                    conn.execute(
+                        """
+                        CREATE (:ProductTransitionNode {
+                            id: $id,
+                            kind: $kind,
+                            unit_id: $unit_id,
+                            from_node: $from_node,
+                            to_node: $to_node,
+                            from_state: $from_state,
+                            to_state: $to_state,
+                            rule_edge: $rule_edge,
+                            condition_id: $condition_id,
+                            quote: $quote
+                        })
+                        """,
+                        {
+                            "id": pt["id"],
+                            "kind": pt["kind"],
+                            "unit_id": pt["unit_id"],
+                            "from_node": pt["from_node"],
+                            "to_node": pt["to_node"],
+                            "from_state": pt["from_state"],
+                            "to_state": pt["to_state"],
+                            "rule_edge": pt["rule_edge"],
+                            "condition_id": pt["condition_id"],
+                            "quote": pt["quote"],
+                        },
+                    )
+                    conn.execute(
+                        """
+                        MATCH (a:ProductState {id: $src}), (b:ProductState {id: $dst})
+                        CREATE (a)-[:PRODUCT_TRANSITION {
+                            id: $id, kind: $kind, from_state: $fs, to_state: $ts, quote: $q
+                        }]->(b)
+                        """,
+                        {
+                            "src": pt["from_cell"],
+                            "dst": pt["to_cell"],
+                            "id": pt["id"],
+                            "kind": pt["kind"],
+                            "fs": pt["from_state"],
+                            "ts": pt["to_state"],
+                            "q": pt["quote"],
+                        },
+                    )
+            return Path(path).read_bytes()
+
+    # -----------------------------------------------------------------------
+    # Live `.rl` Import (auto-detects state_flow, mechanism_rules, or orthogonal_product)
+    # -----------------------------------------------------------------------
+
+    def import_rl_bytes(self, raw_bytes: bytes, filename: str = "imported.rl") -> dict[str, Any]:
+        """Inspect and load a binary Neo4j Relate `.rl` file into the Workbench."""
+        if not raw_bytes or len(raw_bytes) < 16:
+            raise ValueError("Uploaded file is empty or not a valid .rl database.")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "uploaded.rl")
+            Path(path).write_bytes(raw_bytes)
+            try:
+                with closing(relate.connect(path, read_only=True)) as conn:
+                    flow_nodes = conn.execute(
+                        """
+                        MATCH (n:FlowNode)
+                        RETURN n.id AS id, n.label AS label, n.kind AS kind,
+                               n.amount AS amount, n.period AS period,
+                               n.route AS route, n.anchor_mechanism AS anchor
+                        """
+                    ).fetchall()
+                    mechs = conn.execute("MATCH (m:Mechanism) RETURN count(m) AS n").fetchall()
+                    mech_count = int(mechs[0]["n"]) if mechs else 0
+                    products = conn.execute("MATCH (p:ProductState) RETURN count(p) AS n").fetchall()
+                    product_count = int(products[0]["n"]) if products else 0
+
+                    if not flow_nodes:
+                        if mech_count > 0:
+                            return {
+                                "imported_role": "mechanism_rules",
+                                "filename": filename,
+                                "mechanism_count": mech_count,
+                                "message": (
+                                    f"Detected a Mechanism Rule Pack ({mech_count} mechanisms). "
+                                    "Load it as Axis Y (rules.rl) via the pack loader."
+                                ),
+                            }
+                        raise ValueError("This .rl file contains neither FlowNode nor Mechanism nodes.")
+
+                    meta_rows = conn.execute(
+                        "MATCH (m:FlowMeta) RETURN m.name AS name, m.description AS description, m.graph_role AS role"
+                    ).fetchall()
+                    meta = meta_rows[0] if meta_rows else {}
+
+                    nodes = [
+                        {
+                            "id": r["id"],
+                            "label": r["label"] or r["id"],
+                            "kind": r["kind"] or "Entity",
+                            "amount": r["amount"] or "",
+                            "period": r["period"] or "",
+                            "route": r["route"] or "",
+                            "anchor_mechanism": r["anchor"] or "B37a",
+                        }
+                        for r in flow_nodes
+                    ]
+
+                    edges: list[dict[str, Any]] = []
+                    for rel in (*sorted(FLOW_EDGE_TYPES), "DISABLED_FLOW_EDGE"):
+                        rows = conn.execute(
+                            f"""
+                            MATCH (a:FlowNode)-[r:{rel}]->(b:FlowNode)
+                            RETURN a.id AS src, b.id AS dst, r.id AS id,
+                                   r.orig_type AS orig_type, r.stream_id AS stream_id,
+                                   r.doc_id AS doc_id, r.quote AS quote, r.enabled AS enabled
+                            """
+                        ).fetchall()
+                        for r in rows:
+                            is_disabled = (rel == "DISABLED_FLOW_EDGE") or (r["enabled"] == 0)
+                            etype = (r["orig_type"] or rel) if rel == "DISABLED_FLOW_EDGE" else rel
+                            if etype not in FLOW_EDGE_TYPES:
+                                etype = "PAYS"
+                            edges.append({
+                                "id": r["id"] or f"e{len(edges) + 1}",
+                                "from": r["src"],
+                                "to": r["dst"],
+                                "type": etype,
+                                "stream_id": r["stream_id"] or "",
+                                "doc_id": r["doc_id"] or "imported",
+                                "quote": r["quote"] or "",
+                                "enabled": not is_disabled,
+                            })
+
+                    ev_rows = conn.execute(
+                        """
+                        MATCH (e:EvidenceEvent)
+                        RETURN e.id AS id, e.unit_id AS unit_id, e.condition_id AS condition_id,
+                               e.criterion_id AS criterion_id, e.status AS status,
+                               e.quote AS quote, e.scope_mode AS scope_mode
+                        """
+                    ).fetchall()
+                    evidence = [
+                        {
+                            "id": r["id"] or f"ev{idx}",
+                            "unit_id": r["unit_id"] or "",
+                            "condition_id": r["condition_id"] or "",
+                            "criterion_id": r["criterion_id"] or "",
+                            "status": r["status"] or "confirmed",
+                            "quote": r["quote"] or "",
+                            "scope_mode": r["scope_mode"] or "explicit",
+                        }
+                        for idx, r in enumerate(ev_rows, 1)
+                    ]
+
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError(f"Could not read .rl file: {exc}") from exc
+
+        role = "orthogonal_product" if (product_count > 0 or mech_count > 0) else "state_flow"
+        self.load_state({
+            "name": meta.get("name") or Path(filename).stem,
+            "description": meta.get("description") or f"Imported from {filename}",
+            "nodes": nodes,
+            "edges": edges,
+            "evidence": evidence,
+        })
+        return {
+            "imported_role": role,
+            "filename": filename,
+            "node_count": len(nodes),
+            "edge_count": len(edges),
+            "evidence_count": len(evidence),
+            "mechanism_count": mech_count,
+            "product_state_count": product_count,
+        }

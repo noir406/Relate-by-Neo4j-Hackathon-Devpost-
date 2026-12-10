@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import atexit
+import base64
 from contextlib import ExitStack, closing
 from ipaddress import ip_address
 import json
 import os
 import re
+import shutil
+import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from collections.abc import Callable
 from review_contract import english_review
+from structmem.orthogonal import StateFlowWorkbench
 from structmem.prepayment import review_prepayment
 
 from structmem.api import StructMemService
@@ -41,7 +46,7 @@ HTML_UI = r"""<!doctype html>
   <p id="packStatus" role="status"></p>
   <main>
   <div class="desk" id="reviewView" hidden>
-    <div class="explorer-nav"><button type="button" id="returnGraph">← Mechanism graph</button></div>
+    <div class="explorer-nav"><button type="button" id="returnGraph">← Mechanism graph</button><button type="button" id="openWorkbenchFromReview">State .rl Workbench ⊗</button></div>
     <div id="contractWorkflow">
     <div class="intro"><h1>Prepayment review</h1><p>Trace who gets paid, who owes the refund, and what protects the advance.</p></div>
     <div class="controls" aria-label="Contract examples">
@@ -136,7 +141,7 @@ HTML_UI = r"""<!doctype html>
     </details>
   </div>
   <section class="desk explorer" id="graphExplorer" aria-labelledby="explorerTitle" hidden>
-    <div class="explorer-nav"><div class="graph-actions"><button type="button" id="backReview">Contract and memory tools</button><button type="button" id="toggleSphere" aria-pressed="false">Show sphere</button></div><span id="explorerAssessment"></span></div>
+    <div class="explorer-nav"><div class="graph-actions"><button type="button" id="backReview">Contract and memory tools</button><button type="button" id="openWorkbenchFromGraph">State .rl Workbench ⊗</button><button type="button" id="toggleSphere" aria-pressed="false">Show sphere</button><button type="button" id="toggleSphereFiber" aria-pressed="false" hidden>Orthogonal fiber: OFF</button></div><span id="explorerAssessment"></span></div>
     <header class="explorer-intro"><div><h1 id="explorerTitle" tabindex="-1">Mechanism graph</h1><p id="explorerSummary"></p></div>
       <div class="graph-pickers"><label class="path-picker" for="mechanismPicker">Find a mechanism<select id="mechanismPicker"></select></label>
       <label class="path-picker" for="casePath">Highlight review path<select id="casePath"></select></label></div>
@@ -160,12 +165,118 @@ HTML_UI = r"""<!doctype html>
           <p id="inspectorRole"></p>
           <h2 id="inspectorTitle"></h2>
           <p id="inspectorSummary"></p>
+          <section id="inspectorOrthogonal" class="inspector-ortho" hidden>
+            <h3>Orthogonal fiber (Flow.rl ⊗ Rules.rl)</h3>
+            <div id="inspectorOrthoRows"></div>
+            <button type="button" id="inspectorJumpWorkbench">Edit in State .rl Workbench ⊗</button>
+          </section>
           <section id="inspectorContext" hidden><h3 id="inspectorContextTitle"></h3><p id="inspectorContextText"></p><p id="inspectorContextEvidence"></p></section>
           <section id="inspectorCards" hidden><h3>Anchored case cards</h3><div id="inspectorCardRows"></div></section>
           <section id="inspectorChecks" hidden><h3>Evidence to look for</h3><ul id="inspectorCheckRows"></ul></section>
         </div>
         <div class="inspector-links" id="inspectorLinks"><h3>Connected nodes</h3><div id="inspectorNeighbors"></div><button type="button" id="showNodePaths">Show paths from this node</button></div>
       </aside>
+    </div>
+  </section>
+  <section class="desk workbench" id="workbenchView" aria-labelledby="wbTitle" hidden>
+    <div class="explorer-nav">
+      <div class="graph-actions">
+        <button type="button" id="wbBackGraph">← Mechanism graph</button>
+        <button type="button" id="wbBackReview">Contract review</button>
+        <button type="button" class="primary" id="wbProjectSphere">Project onto 3D Sphere ↗</button>
+      </div>
+      <span id="wbRulesLabel" class="wb-pack-pill"></span>
+    </div>
+    <header class="wb-head">
+      <div>
+        <h1 id="wbTitle" tabindex="-1">State-Transition .rl Workbench (Flow.rl ⊗ Rules.rl)</h1>
+        <p id="wbDesc">Author live state-transition &amp; funding-flow graphs, project orthogonally onto any Rules .rl pack, export separate or composite .rl files, and link to the 3D sphere.</p>
+      </div>
+      <div class="wb-io">
+        <button type="button" id="wbExportFlow">Export Flow .rl</button>
+        <button type="button" id="wbExportRules">Export Rules .rl</button>
+        <button type="button" class="primary" id="wbExportProduct">Export Orthogonal Product .rl</button>
+        <button type="button" id="wbImportBtn">Import .rl…</button>
+        <input type="file" id="wbImportInput" accept=".rl" hidden>
+      </div>
+    </header>
+    <div class="wb-presets" aria-label="Workbench presets">
+      <span>Presets:</span>
+      <button type="button" data-wb-preset="multistream">C1/C2/C3 Multi-Stream</button>
+      <button type="button" data-wb-preset="cross-loop">3-Doc Cash-Sweep Loop</button>
+      <button type="button" data-wb-preset="subcontract-fsm">Back-and-Forth Subcontract + FSM</button>
+      <button type="button" data-wb-preset="blank">Blank Graph</button>
+      <span id="wbStatus" class="status" role="status"></span>
+    </div>
+    <div id="wbSummaryBar" class="wb-summary"></div>
+    <div class="wb-grid">
+      <section class="wb-panel">
+        <h2>Axis X · Live State-Transition / Flow Graph (<code>flow.rl</code>)</h2>
+        <div id="wbCanvasWrap"><svg id="wbFlowSvg" role="img" aria-label="Axis X state transition topology"></svg></div>
+        <div id="wbCycleAlert" class="wb-alert" hidden></div>
+        <h3>Edges &amp; Counterfactual Switches</h3>
+        <div id="wbEdgeList" class="wb-list"></div>
+        <div class="wb-forms">
+          <form id="wbNodeForm">
+            <h3>Add / Update Node</h3>
+            <div class="wb-row">
+              <label>ID<input id="wbNodeId" placeholder="C4 or ShellCo" required></label>
+              <label>Kind<select id="wbNodeKind"><option value="Entity">Entity</option><option value="Stream">Stream</option><option value="State">State</option></select></label>
+              <label>Anchor Rule<select id="wbNodeAnchor"></select></label>
+            </div>
+            <div class="wb-row">
+              <label>Label<input id="wbNodeLabel" placeholder="Display label"></label>
+              <label>Amount<input id="wbNodeAmount" placeholder="$12,000"></label>
+              <label>Period<input id="wbNodePeriod" placeholder="May"></label>
+            </div>
+            <button type="submit">Save node</button>
+          </form>
+          <form id="wbEdgeForm">
+            <h3>Add Directed Edge / Transition</h3>
+            <div class="wb-row">
+              <label>From<select id="wbEdgeFrom"></select></label>
+              <label>Relation<select id="wbEdgeType">
+                <option value="PAYS">PAYS</option>
+                <option value="SUBCONTRACTS_TO">SUBCONTRACTS_TO</option>
+                <option value="SWEEPS_CASH_TO">SWEEPS_CASH_TO</option>
+                <option value="CONTROLS">CONTROLS</option>
+                <option value="OWES_REFUND">OWES_REFUND</option>
+                <option value="TRANSITIONS_TO">TRANSITIONS_TO</option>
+              </select></label>
+              <label>To<select id="wbEdgeTo"></select></label>
+            </div>
+            <div class="wb-row">
+              <label>Doc ID<input id="wbEdgeDoc" value="live-doc"></label>
+              <label>Stream ID<input id="wbEdgeStream" placeholder="optional (e.g. C1)"></label>
+            </div>
+            <label>Verbatim Quote<input id="wbEdgeQuote" placeholder="Exact clause or state-transition trigger"></label>
+            <button type="submit">Add edge</button>
+          </form>
+        </div>
+      </section>
+      <section class="wb-panel">
+        <h2>Orthogonal Product Matrix (<code>Flow.rl ⊗ Rules.rl</code>)</h2>
+        <p class="wb-hint">Each <code>(Instance Unit × Rule Edge)</code> cell runs an independent state machine. Refuting C1 never prunes C2/C3; click any row to center the 3D Sphere.</p>
+        <div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Instance Unit (Axis X)</th><th>Rule Edge (Axis Y)</th><th>State</th><th>Verdict &amp; Reason</th><th>3D</th></tr></thead><tbody id="wbMatrixBody"></tbody></table></div>
+        <h3>Composite Product Transitions (<code>PRODUCT_TRANSITION</code>)</h3>
+        <div id="wbTransList" class="wb-list"></div>
+        <form id="wbEvidenceForm">
+          <h3>Apply Per-Unit Evidence State Transition</h3>
+          <div class="wb-row">
+            <label>Target Unit<select id="wbEvUnit"></select></label>
+            <label>Rule Edge (Axis Y)<select id="wbEvRule"></select></label>
+            <label>Judgment<select id="wbEvStatus"><option value="refuted">Refute (Prune cell)</option><option value="confirmed">Confirm (Activate 2nd-hop)</option></select></label>
+          </div>
+          <label>Evidence Quote<input id="wbEvQuote" placeholder="e.g. For C2, intermediary E exclusively controls payout account." required></label>
+          <div class="wb-actions">
+            <button type="submit" class="primary">Apply transition</button>
+            <button type="button" id="wbQuickConfirmC2">Quick: Confirm C2</button>
+            <button type="button" id="wbQuickAmbig">Quick: Ambiguous 'C1 or C2'</button>
+            <button type="button" id="wbClearEv">Clear evidence</button>
+          </div>
+        </form>
+        <div id="wbEvList" class="wb-list"></div>
+      </section>
     </div>
   </section>
   </main>
@@ -401,6 +512,37 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk #sphereDomains { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:9px; }
 #structmem-review-desk #sphereDomains button { display:inline-flex; align-items:center; gap:6px; font-size:11px; padding:5px 8px; }
 #structmem-review-desk #sphereDomains i { width:7px; height:7px; border-radius:100%; background:var(--domain-color); flex:none; }
+#structmem-review-desk .wb-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; align-items:flex-end; }
+#structmem-review-desk .wb-head h1 { font-size:clamp(20px,2.4vw,27px); letter-spacing:-.035em; }
+#structmem-review-desk .wb-head p, #structmem-review-desk .wb-hint { color:var(--muted); font-size:12px; margin-top:4px; }
+#structmem-review-desk .wb-io, #structmem-review-desk .wb-presets, #structmem-review-desk .wb-actions, #structmem-review-desk .wb-summary { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+#structmem-review-desk .wb-presets { font-size:12px; color:var(--muted); }
+#structmem-review-desk .wb-pack-pill { font:12px var(--mono); color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:4px 10px; background:var(--surface); }
+#structmem-review-desk .wb-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); gap:12px; align-items:start; }
+@media (max-width: 960px) { #structmem-review-desk .wb-grid { grid-template-columns:1fr; } }
+#structmem-review-desk .wb-panel { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px; display:grid; gap:10px; min-width:0; }
+#structmem-review-desk .wb-panel h2 { font-size:15px; }
+#structmem-review-desk .wb-panel h3 { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin-top:4px; }
+#structmem-review-desk #wbCanvasWrap { border:1px solid var(--line); border-radius:8px; background:var(--raised); overflow:hidden; }
+#structmem-review-desk #wbFlowSvg { display:block; width:100%; height:260px; }
+#structmem-review-desk .wb-alert { padding:8px 10px; border-radius:7px; border:1px solid color-mix(in srgb,var(--red) 45%,var(--line)); background:color-mix(in srgb,var(--red) 10%,var(--surface)); color:var(--red); font-size:12px; font-weight:600; }
+#structmem-review-desk .wb-list { display:grid; gap:6px; max-height:220px; overflow:auto; }
+#structmem-review-desk .wb-item { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:var(--raised); font-size:12px; }
+#structmem-review-desk .wb-item.is-off { opacity:.52; border-style:dashed; }
+#structmem-review-desk .wb-item small { color:var(--muted); display:block; width:100%; font-size:11px; }
+#structmem-review-desk .wb-forms { display:grid; gap:10px; border-top:1px solid var(--line); padding-top:8px; }
+#structmem-review-desk .wb-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:6px; }
+#structmem-review-desk .wb-table-wrap { overflow:auto; border:1px solid var(--line); border-radius:8px; }
+#structmem-review-desk .wb-table { width:100%; border-collapse:collapse; font-size:12px; }
+#structmem-review-desk .wb-table th, #structmem-review-desk .wb-table td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+#structmem-review-desk .wb-table th { background:var(--raised); font-size:11px; color:var(--muted); }
+#structmem-review-desk .wb-pill { display:inline-block; padding:2px 7px; border-radius:999px; font:700 10px var(--mono); letter-spacing:.03em; }
+#structmem-review-desk .wb-pill.s-OPEN { background:color-mix(in srgb,var(--amber) 18%,var(--surface)); color:var(--amber); }
+#structmem-review-desk .wb-pill.s-REFUTED { background:color-mix(in srgb,var(--green) 18%,var(--surface)); color:var(--green); }
+#structmem-review-desk .wb-pill.s-CONFIRMED, #structmem-review-desk .wb-pill.s-CYCLE_ALERT { background:color-mix(in srgb,var(--red) 18%,var(--surface)); color:var(--red); }
+#structmem-review-desk .wb-pill.s-CONFLICT, #structmem-review-desk .wb-pill.s-SCOPE_AMBIGUOUS { background:color-mix(in srgb,#9b6bff 22%,var(--surface)); color:#8b5cf6; }
+#structmem-review-desk .inspector-ortho { border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line)); background:color-mix(in srgb,var(--accent) 6%,var(--surface)); border-radius:8px; padding:8px; display:grid; gap:6px; }
+#structmem-review-desk #inspectorOrthoRows { display:grid; gap:4px; font-size:11px; }
 @media(pointer:coarse) { #structmem-review-desk button { min-height: 44px; } }
 </style>
 <script>
@@ -429,6 +571,19 @@ HTML_UI = r"""<!doctype html>
       memories:()=>request('/memories'),
       sample:key=>request('/review_prepayment/example'+(key==='split'?'':'?case='+encodeURIComponent(key))),
       review:(text,evidence)=>request('/review_prepayment',{text,condition_evidence:evidence}),
+      wbState:()=>request('/workbench/state'),
+      wbPost:(path,body)=>request(path,body),
+      wbExportUrl:kind=>'/workbench/export/'+kind,
+      wbPackHeader:()=>pack ? {'X-StructMem-Pack':pack} : {},
+      async wbUploadRl(file) {
+        const headers={'Content-Type':'application/octet-stream','X-Filename':file.name};
+        if (pack) headers['X-StructMem-Pack']=pack;
+        const buf=await file.arrayBuffer();
+        const res=await fetch('/workbench/import_rl',{method:'POST',cache:'no-store',headers,body:buf});
+        const out=await res.json();
+        if (!res.ok) throw new Error(out.error || 'Import failed.');
+        return out;
+      },
       post:request
     };
   }
@@ -814,6 +969,7 @@ HTML_UI = r"""<!doctype html>
     byId('inspectorId').textContent = id;
     byId('inspectorTitle').textContent = node.name;
     byId('inspectorSummary').textContent = node.summary;
+    renderOrthogonalInspector(id);
     const route = activeReviewPath();
     const incident = route.edges.filter(edge => edge.to === id || edge.from === id);
     const relevant = incident.find(edge => edge.to === id) || incident[0];
@@ -880,6 +1036,7 @@ HTML_UI = r"""<!doctype html>
     lastLauncher = launcher;
     activeNode = id || activeNode || graphData.main.to;
     byId('reviewView').hidden = true;
+    byId('workbenchView').hidden = true;
     byId('graphExplorer').hidden = false;
     byId('explorerAssessment').textContent = byId('assessmentTitle').textContent;
     populatePaths();
@@ -1112,12 +1269,14 @@ HTML_UI = r"""<!doctype html>
   const sphereCurves = [];
   const domainColors = ['#6fb4ef','#efae64','#5ecfbb','#b6a2f7','#eb8fb7','#acd77c','#ef8d89','#a4b5cb'];
   let spherical = false, sphereFrame = 0, sphereYaw = -.18, spherePitch = .16;
-  let sphereHit = [], sphereDrag;
+  let sphereHit = [], sphereSatHit = [], sphereDrag;
+  let wbProjection = null, showSphereFiber = false, focusedSatId = null;
 
   function setGraphView(showSphere) {
     spherical = showSphere;
     byId('toggleSphere').textContent = showSphere ? 'Show 2D graph' : 'Show sphere';
     byId('toggleSphere').setAttribute('aria-pressed',String(showSphere));
+    byId('toggleSphereFiber').hidden = !showSphere;
     byId('sphereViewport').hidden = !showSphere;
     byId('mechanismMap').toggleAttribute('hidden',showSphere);
     refreshOverview();
@@ -1319,6 +1478,107 @@ HTML_UI = r"""<!doctype html>
       ctx.fillStyle=domain.color; ctx.fillRect(x,y+15,w,1);
       occupied.push([x,y,w]);
     }
+    sphereSatHit = [];
+    if (showSphereFiber && wbProjection?.sphere_overlay) {
+      const overlay = wbProjection.sphere_overlay;
+      const stateColor = st => st==='CYCLE_ALERT' || st==='CONFIRMED' ? (dark.matches?'#ff7b89':'#b42336')
+        : st==='REFUTED' ? (dark.matches?'#6de3a8':'#147047')
+        : st==='CONFLICT' || st==='SCOPE_AMBIGUOUS' ? '#9b6bff'
+        : (dark.matches?'#f4cd82':'#b06d0c');
+
+      // 1. Mechanism status halos & compact badges on the base sphere (r = 1.0)
+      for (const [mid, badge] of Object.entries(overlay.mechanism_badges || {})) {
+        const q = points.get(mid);
+        if (!q || q.z <= .02) continue;
+        const ringColor = badge.severity==='high' ? stateColor('CONFIRMED')
+          : badge.severity==='warn' ? stateColor('CONFLICT')
+          : badge.severity==='safe' ? stateColor('REFUTED') : stateColor('OPEN');
+        ctx.save();
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(q.x, q.y, 9, 0, Math.PI*2); ctx.stroke();
+        if (badge.tag) {
+          ctx.font = '700 10px ui-monospace, monospace';
+          const tw = ctx.measureText(badge.tag).width + 8;
+          ctx.fillStyle = ringColor;
+          ctx.fillRect(q.x + 10, q.y + 4, tw, 14);
+          ctx.fillStyle = dark.matches ? '#0e1722' : '#ffffff';
+          ctx.fillText(badge.tag, q.x + 14, q.y + 11);
+        }
+        ctx.restore();
+      }
+
+      // 2. Orbital Fiber Satellites at r = 1.18 above anchored mechanisms
+      const sat3d = new Map();
+      const satProj = new Map();
+      for (const sat of overlay.satellites || []) {
+        const base = spherePoints.get(sat.anchor_mechanism);
+        if (!base) continue;
+        const [bx, by, bz] = base;
+        const east = Math.hypot(bx, bz) > 1e-6 ? sphereUnit([-bz, 0, bx]) : [1, 0, 0];
+        const north = [-by*east[2], bx*east[2]-bz*east[0], by*east[0]];
+        const angle = (sat.orbit_index / Math.max(1, sat.orbit_total)) * Math.PI * 2 + .45;
+        const spread = sat.orbit_total > 1 ? .14 : .06;
+        const pt = [
+          bx*1.19 + spread*(east[0]*Math.cos(angle) + north[0]*Math.sin(angle)),
+          by*1.19 + spread*(east[1]*Math.cos(angle) + north[1]*Math.sin(angle)),
+          bz*1.19 + spread*(east[2]*Math.cos(angle) + north[2]*Math.sin(angle)),
+        ];
+        sat3d.set(sat.id, pt);
+        satProj.set(sat.id, project(pt));
+      }
+
+      // 3. Draw radial orthogonal projection beams & orbital product rule arcs
+      for (const fe of overlay.fiber_edges || []) {
+        const sp = satProj.get(fe.from_satellite);
+        const mp = points.get(fe.to_mechanism);
+        if (!sp || !mp || (sp.z <= -.05 && mp.z <= -.05)) continue;
+        ctx.save();
+        ctx.strokeStyle = stateColor(fe.state);
+        if (fe.kind === 'orthogonal_projection') {
+          ctx.setLineDash([2, 3]);
+          ctx.globalAlpha = .72;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath(); ctx.moveTo(sp.x, sp.y); ctx.lineTo(mp.x, mp.y); ctx.stroke();
+        } else {
+          if (fe.state === 'REFUTED') ctx.setLineDash([4, 3]);
+          ctx.globalAlpha = fe.state === 'REFUTED' ? .62 : .95;
+          ctx.lineWidth = fe.state === 'CYCLE_ALERT' || fe.state === 'CONFIRMED' ? 2.4 : 1.6;
+          const mx = (sp.x + mp.x)/2, my = (sp.y + mp.y)/2 - 14;
+          ctx.beginPath(); ctx.moveTo(sp.x, sp.y); ctx.quadraticCurveTo(mx, my, mp.x, mp.y); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 4. Draw orbital satellites & clickable labels
+      ctx.save();
+      ctx.font = '700 10px ui-monospace, monospace';
+      for (const sat of overlay.satellites || []) {
+        const q = satProj.get(sat.id);
+        if (!q || q.z <= -.05) continue;
+        const col = stateColor(sat.state);
+        const isSel = focusedSatId === sat.id;
+        ctx.globalAlpha = q.z > .02 ? 1 : .45;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        if (sat.kind === 'Cycle') {
+          ctx.rect(q.x - 5.5, q.y - 5.5, 11, 11);
+        } else {
+          ctx.moveTo(q.x, q.y - 6.5); ctx.lineTo(q.x + 6.5, q.y);
+          ctx.lineTo(q.x, q.y + 6.5); ctx.lineTo(q.x - 6.5, q.y); ctx.closePath();
+        }
+        ctx.fill();
+        if (isSel) {
+          ctx.strokeStyle = theme.ink; ctx.lineWidth = 1.8; ctx.stroke();
+        }
+        const tag = sat.id.length > 16 ? sat.id.slice(0, 14) + '…' : sat.id;
+        const tw = ctx.measureText(tag).width + 6;
+        ctx.fillStyle = theme.fill; ctx.fillRect(q.x + 8, q.y - 8, tw, 15);
+        ctx.fillStyle = col; ctx.fillText(tag, q.x + 11, q.y);
+        sphereSatHit.push([sat, q]);
+      }
+      ctx.restore();
+    }
   }
 
   function moveSphere(dx,dy) {
@@ -1343,8 +1603,15 @@ HTML_UI = r"""<!doctype html>
     if(sphereDrag?.id!==event.pointerId) return;
     if (!sphereDrag.moved) {
       const box=sphereCanvas.getBoundingClientRect(), x=event.clientX-box.left, y=event.clientY-box.top;
-      const hit=sphereHit.slice().reverse().find(([,point])=>Math.hypot(point.x-x,point.y-y)<10);
-      if(hit) inspectNode(hit[0]);
+      const satHit=sphereSatHit.slice().reverse().find(([,point])=>Math.hypot(point.x-x,point.y-y)<12);
+      if (satHit) {
+        focusedSatId=satHit[0].id;
+        inspectNode(satHit[0].anchor_mechanism);
+        renderSphereSoon();
+      } else {
+        const hit=sphereHit.slice().reverse().find(([,point])=>Math.hypot(point.x-x,point.y-y)<10);
+        if(hit) { focusedSatId=null; inspectNode(hit[0]); }
+      }
     }
     sphereDrag=null;
   });
@@ -1476,10 +1743,17 @@ HTML_UI = r"""<!doctype html>
         const option=create('option',node.id+' · '+node.name); option.value=node.id; return option;
       }));
       setGraphView(false);
-      if (canReview && currentPack.id==='project-decisions' && currentKey===currentPack.id) await runReview('split');
+      const stayInWorkbench = !byId('workbenchView').hidden;
+      if (canReview && currentPack.id==='project-decisions' && currentKey===currentPack.id && !stayInWorkbench) await runReview('split');
       if (version!==packVersion) return;
-      openExplorer(null);
-      resetSphere();
+      if (stayInWorkbench) {
+        resetSphere();
+        await refreshWorkbench();
+      } else {
+        openExplorer(null);
+        resetSphere();
+        if (showSphereFiber) await refreshWorkbench();
+      }
       state.textContent='';
     } catch(error) {
       if(version!==packVersion) return;
@@ -1531,6 +1805,352 @@ HTML_UI = r"""<!doctype html>
     else if(network.nodes.size>26) refreshOverview();
   });
   byId('showNodePaths').addEventListener('click',()=>{if(activeNode) showPackPaths(activeNode);});
+
+  function renderOrthogonalInspector(mechId) {
+    const box = byId('inspectorOrthogonal');
+    const rows = byId('inspectorOrthoRows');
+    if (!wbProjection) { box.hidden = true; return; }
+    const matched = (wbProjection.cells || []).filter(c => c.rule_from === mechId || c.rule_to === mechId);
+    const sats = (wbProjection.sphere_overlay?.satellites || []).filter(s => s.anchor_mechanism === mechId || s.id === focusedSatId);
+    if (!matched.length && !sats.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const items = [];
+    if (focusedSatId) {
+      const sat = (wbProjection.sphere_overlay?.satellites || []).find(s => s.id === focusedSatId);
+      if (sat) {
+        const hdr = create('div', 'Selected fiber: ' + sat.label + ' [' + sat.state + ']');
+        hdr.style.fontWeight = '700';
+        items.push(hdr);
+      }
+    }
+    for (const c of matched) {
+      const line = create('div');
+      const pill = create('span', c.state, 'wb-pill s-' + c.state);
+      line.append(create('code', c.unit_id + ' ⊗ ' + c.rule_from + '→' + c.rule_to + ' '), pill);
+      if (c.reason) line.append(create('div', c.reason));
+      items.push(line);
+    }
+    rows.replaceChildren(...items);
+  }
+
+  function setSphereFiber(on) {
+    showSphereFiber = Boolean(on);
+    const btn = byId('toggleSphereFiber');
+    btn.setAttribute('aria-pressed', String(showSphereFiber));
+    btn.textContent = showSphereFiber ? 'Orthogonal fiber: ON' : 'Orthogonal fiber: OFF';
+    if (activeNode) renderOrthogonalInspector(activeNode);
+    renderSphereSoon();
+  }
+
+  function renderFlowSvg(proj) {
+    const svg = byId('wbFlowSvg');
+    const nodes = proj.flow.nodes || [];
+    const edges = proj.flow.edges || [];
+    const w = 520, h = 260;
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    const defs = svgItem('defs', {});
+    for (const [id, col] of [['wb-arr','#6c859e'],['wb-arr-cyc','#d13c50'],['wb-arr-off','#9aa6b2']]) {
+      const m = svgItem('marker', {id, viewBox:'0 0 8 8', refX:7, refY:4, markerWidth:6, markerHeight:6, orient:'auto'});
+      m.append(svgItem('path', {d:'M0 0 8 4 0 8Z', fill:col}));
+      defs.append(m);
+    }
+    svg.replaceChildren(defs);
+    if (!nodes.length) {
+      svg.append(svgItem('text', {x:w/2, y:h/2, 'text-anchor':'middle', fill:'currentColor', opacity:.55}, 'No nodes yet — add Entity / Stream / State nodes below.'));
+      return;
+    }
+    const cyclePairs = new Set();
+    for (const cyc of proj.topology.cycles || []) {
+      for (let i = 0; i + 1 < cyc.nodes.length; i++) cyclePairs.add(cyc.nodes[i] + '->' + cyc.nodes[i+1]);
+    }
+    const pos = new Map();
+    const groups = {Entity:[], Stream:[], State:[]};
+    nodes.forEach(n => (groups[n.kind] || groups.Entity).push(n));
+    const lanes = [groups.Entity, groups.Stream, groups.State].filter(g => g.length);
+    lanes.forEach((lane, li) => {
+      const y = lanes.length === 1 ? h/2 : 46 + li * ((h - 92) / (lanes.length - 1));
+      lane.forEach((n, ni) => {
+        const x = lane.length === 1 ? w/2 : 60 + ni * ((w - 120) / (lane.length - 1));
+        pos.set(n.id, [x, y]);
+      });
+    });
+    const edgeCounts = new Map();
+    for (const e of edges) {
+      const a = pos.get(e.from), b = pos.get(e.to);
+      if (!a || !b) continue;
+      const pairKey = e.from + '->' + e.to;
+      const idx = edgeCounts.get(pairKey) || 0;
+      edgeCounts.set(pairKey, idx + 1);
+      const isCyc = e.enabled && cyclePairs.has(pairKey);
+      const dx = b[0]-a[0], dy = b[1]-a[1], len = Math.hypot(dx,dy) || 1;
+      const nx = -dy/len, ny = dx/len, curve = (idx ? (idx%2?1:-1)*22*Math.ceil(idx/2) : (cyclePairs.has(e.to+'->'+e.from)?18:0));
+      const mx = (a[0]+b[0])/2 + nx*curve, my = (a[1]+b[1])/2 + ny*curve;
+      const sx = a[0] + dx/len*24, sy = a[1] + dy/len*16, tx = b[0] - dx/len*24, ty = b[1] - dy/len*16;
+      const stroke = !e.enabled ? '#9aa6b2' : isCyc ? '#d13c50' : '#4a7299';
+      const pAttrs = {d:'M'+sx+' '+sy+' Q'+mx+' '+my+' '+tx+' '+ty, fill:'none', stroke, 'stroke-width':isCyc?2.5:1.6,
+        'marker-end':'url(#'+(!e.enabled?'wb-arr-off':isCyc?'wb-arr-cyc':'wb-arr')+')'};
+      if (!e.enabled) pAttrs['stroke-dasharray'] = '5 4';
+      svg.append(svgItem('path', pAttrs));
+      const lbl = e.stream_id ? e.type + ' (' + e.stream_id + ')' : e.type;
+      svg.append(svgItem('text', {x:mx, y:my-4, 'text-anchor':'middle', 'font-size':'9.5', fill:stroke}, lbl));
+    }
+    for (const n of nodes) {
+      const [x, y] = pos.get(n.id);
+      const fill = n.kind==='Stream' ? '#145aa2' : n.kind==='State' ? '#7b4bb7' : '#1f6e5c';
+      svg.append(svgItem('rect', {x:x-34, y:y-15, width:68, height:30, rx:n.kind==='Stream'?14:6, fill, opacity:.92}));
+      svg.append(svgItem('text', {x, y:y+4, 'text-anchor':'middle', 'font-size':'11', 'font-weight':'700', fill:'#ffffff'}, n.id.slice(0,11)));
+    }
+  }
+
+  function renderWorkbench(proj) {
+    wbProjection = proj;
+    byId('wbRulesLabel').textContent = 'Axis Y: ' + proj.rules_pack.id + ' @ ' + proj.rules_pack.version;
+    byId('wbDesc').textContent = proj.flow.description || 'Live state-transition graph projected orthogonally onto ' + proj.rules_pack.id + '.';
+    const s = proj.summary;
+    const chips = [
+      ['Units', s.unit_count], ['Rules (Axis Y)', s.rule_count], ['Product Cells', s.cell_count],
+      ['Cycles (*2..6)', s.cycle_count], ['Refuted', s.refuted_cells], ['Open', s.open_cells],
+      ['Confirmed', s.confirmed_cells], ['Ambiguous', s.ambiguous_cells], ['Transitions', s.transition_count]
+    ];
+    byId('wbSummaryBar').replaceChildren(...chips.map(([k, v]) => {
+      const c = create('span', '', 'chip'); c.append(create('span', k), create('strong', String(v))); return c;
+    }));
+    renderFlowSvg(proj);
+    const cycBox = byId('wbCycleAlert');
+    const cycles = proj.topology.cycles || [];
+    cycBox.hidden = !cycles.length;
+    if (cycles.length) {
+      cycBox.textContent = 'Relate Cypher *2..6 detected ' + cycles.length + ' cycle(s): '
+        + cycles.map(c => c.nodes.join(' → ') + (c.cross_document ? ' [cross-document]' : '')).join(' ; ');
+    }
+
+    // Populate node & rule selectors
+    const nodes = proj.flow.nodes || [];
+    const nodeOpts = nodes.map(n => { const o = create('option', n.id + ' (' + n.kind + ')'); o.value = n.id; return o; });
+    byId('wbEdgeFrom').replaceChildren(...nodeOpts.map(o => o.cloneNode(true)));
+    byId('wbEdgeTo').replaceChildren(...nodeOpts.map(o => o.cloneNode(true)));
+    if (nodes.length > 1) byId('wbEdgeTo').selectedIndex = 1;
+
+    const mechOpts = [...(network?.nodes.values() || [])].map(m => { const o = create('option', m.id + ' · ' + m.name); o.value = m.id; return o; });
+    byId('wbNodeAnchor').replaceChildren(...mechOpts);
+    if (network?.nodes.has('B37a')) byId('wbNodeAnchor').value = 'B37a';
+
+    const unitOpts = [
+      ...(proj.units || []).map(u => { const o = create('option', u.unit_id + ' · ' + u.label); o.value = u.unit_id; return o; }),
+      (() => { const o = create('option', '(Unscoped / Ambiguous quote)'); o.value = ''; return o; })()
+    ];
+    byId('wbEvUnit').replaceChildren(...unitOpts);
+    byId('wbEvRule').replaceChildren(...(proj.rules || []).map(r => {
+      const o = create('option', r.from_id + ' → ' + r.to_id + ' (' + r.condition_id + ')');
+      o.value = r.condition_id; return o;
+    }));
+
+    // Render edges with counterfactual ON/OFF switches
+    byId('wbEdgeList').replaceChildren(...(proj.flow.edges || []).map(e => {
+      const row = create('div', '', 'wb-item' + (e.enabled ? '' : ' is-off'));
+      const left = create('div');
+      left.append(create('code', e.from + ' -[' + e.type + ']-> ' + e.to),
+        create('small', [e.doc_id, e.stream_id ? 'stream:' + e.stream_id : '', e.quote].filter(Boolean).join(' · ')));
+      const btns = create('div', '', 'wb-actions');
+      const tog = create('button', e.enabled ? 'Enabled (Click to Cut)' : 'Disabled (Restore)');
+      tog.type = 'button';
+      tog.addEventListener('click', () => runWbAction('/workbench/edge', {action:'toggle', id:e.id}));
+      const del = create('button', '✕');
+      del.type = 'button';
+      del.title = 'Delete edge';
+      del.addEventListener('click', () => runWbAction('/workbench/edge', {action:'delete', id:e.id}));
+      btns.append(tog, del);
+      row.append(left, btns);
+      return row;
+    }));
+
+    // Render Orthogonal Product Matrix
+    byId('wbMatrixBody').replaceChildren(...(proj.cells || []).map(cell => {
+      const tr = create('tr');
+      const tdU = create('td'); tdU.append(create('strong', cell.unit_id), create('div', cell.unit_kind));
+      const tdR = create('td'); tdR.append(create('code', cell.rule_from + ' → ' + cell.rule_to), create('div', cell.condition_id));
+      const tdS = create('td'); tdS.append(create('span', cell.state, 'wb-pill s-' + cell.state));
+      const tdV = create('td'); tdV.append(create('div', cell.reason || cell.verdict));
+      const td3 = create('td');
+      const btn = create('button', '3D ↗');
+      btn.type = 'button';
+      btn.title = 'Focus this orthogonal product cell on the 3D sphere';
+      btn.addEventListener('click', () => projectOntoSphere(cell.rule_to, cell.unit_id));
+      td3.append(btn);
+      tr.append(tdU, tdR, tdS, tdV, td3);
+      return tr;
+    }));
+
+    // Render Composite Product Transitions
+    const pts = proj.product_transitions || [];
+    byId('wbTransList').replaceChildren(...(pts.length ? pts.map(pt => {
+      const row = create('div', '', 'wb-item');
+      row.append(create('code', pt.from_node + '  ⟹  ' + pt.to_node),
+        create('small', pt.kind + ' · ' + pt.rule_edge + (pt.quote ? ' · ' + pt.quote : '')));
+      return row;
+    }) : [create('div', 'No transitions yet — apply per-unit evidence or close a cycle to emit PRODUCT_TRANSITION edges.', 'wb-item')]));
+
+    // Render applied evidence items
+    const evs = proj.flow.evidence || [];
+    byId('wbEvList').replaceChildren(...evs.map(ev => {
+      const row = create('div', '', 'wb-item');
+      const left = create('div');
+      left.append(create('code', (ev.unit_id || 'UNSCOPED') + ' · ' + ev.condition_id + ' [' + ev.status + ']'),
+        create('small', ev.quote));
+      const del = create('button', 'Remove');
+      del.type = 'button';
+      del.addEventListener('click', () => runWbAction('/workbench/evidence', {action:'delete', id:ev.id}));
+      row.append(left, del);
+      return row;
+    }));
+
+    if (activeNode) renderOrthogonalInspector(activeNode);
+    renderSphereSoon();
+  }
+
+  async function refreshWorkbench() {
+    if (!api) return;
+    const proj = await api.wbState();
+    renderWorkbench(proj);
+  }
+
+  async function runWbAction(path, payload) {
+    const st = byId('wbStatus');
+    st.textContent = 'Updating Relate graph…';
+    try {
+      const proj = await api.wbPost(path, payload);
+      renderWorkbench(proj);
+      st.textContent = '';
+    } catch (err) {
+      st.textContent = err.message;
+    }
+  }
+
+  async function openWorkbench() {
+    byId('reviewView').hidden = true;
+    byId('graphExplorer').hidden = true;
+    byId('workbenchView').hidden = false;
+    await refreshWorkbench();
+    byId('wbTitle').focus({preventScroll:true});
+  }
+
+  function projectOntoSphere(mechId, satId = null) {
+    focusedSatId = satId;
+    const target = (mechId && network?.nodes.has(mechId)) ? mechId : (activeNode || graphData?.main?.to);
+    openExplorer(target, byId('wbProjectSphere'));
+    setSphereFiber(true);
+    setGraphView(true);
+    if (target) {
+      inspectNode(target);
+      centerOnSphere(target);
+    }
+  }
+
+  async function downloadRl(kind, filename) {
+    const st = byId('wbStatus');
+    st.textContent = 'Exporting ' + filename + '…';
+    try {
+      const res = await fetch(api.wbExportUrl(kind), {cache:'no-store', headers:api.wbPackHeader()});
+      if (!res.ok) throw new Error('Export failed.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.append(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      st.textContent = 'Exported ' + filename + ' (' + blob.size + ' bytes)';
+    } catch (err) {
+      st.textContent = err.message;
+    }
+  }
+
+  byId('openWorkbenchFromGraph').addEventListener('click', openWorkbench);
+  byId('openWorkbenchFromReview').addEventListener('click', openWorkbench);
+  byId('inspectorJumpWorkbench').addEventListener('click', openWorkbench);
+  byId('wbBackGraph').addEventListener('click', () => openExplorer(activeNode, byId('wbBackGraph')));
+  byId('wbBackReview').addEventListener('click', () => {
+    byId('workbenchView').hidden = true;
+    byId('graphExplorer').hidden = true;
+    byId('reviewView').hidden = false;
+    renderGraph(false);
+  });
+  byId('wbProjectSphere').addEventListener('click', () => {
+    const firstMech = wbProjection?.cells?.[0]?.rule_to || activeNode;
+    projectOntoSphere(firstMech, wbProjection?.units?.[0]?.unit_id || null);
+  });
+  byId('toggleSphereFiber').addEventListener('click', async () => {
+    if (!showSphereFiber && !wbProjection) await refreshWorkbench();
+    setSphereFiber(!showSphereFiber);
+  });
+  root.querySelectorAll('[data-wb-preset]').forEach(btn =>
+    btn.addEventListener('click', () => runWbAction('/workbench/preset', {preset:btn.dataset.wbPreset})));
+  byId('wbNodeForm').addEventListener('submit', e => {
+    e.preventDefault();
+    runWbAction('/workbench/node', {
+      id:value('wbNodeId'), kind:value('wbNodeKind'), label:value('wbNodeLabel') || value('wbNodeId'),
+      amount:value('wbNodeAmount'), period:value('wbNodePeriod'), anchor_mechanism:value('wbNodeAnchor')
+    });
+    e.currentTarget.reset();
+  });
+  byId('wbEdgeForm').addEventListener('submit', e => {
+    e.preventDefault();
+    runWbAction('/workbench/edge', {
+      from:value('wbEdgeFrom'), to:value('wbEdgeTo'), type:value('wbEdgeType'),
+      doc_id:value('wbEdgeDoc'), stream_id:value('wbEdgeStream'), quote:value('wbEdgeQuote')
+    });
+    byId('wbEdgeQuote').value = '';
+  });
+  byId('wbEvidenceForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const uid = value('wbEvUnit');
+    runWbAction('/workbench/evidence', {
+      unit_id:uid, condition_id:value('wbEvRule'), status:value('wbEvStatus'),
+      quote:value('wbEvQuote'), scope_mode:uid ? 'explicit' : 'unscoped'
+    });
+    byId('wbEvQuote').value = '';
+  });
+  byId('wbQuickConfirmC2').addEventListener('click', () => {
+    const cid = wbProjection?.rules?.[0]?.condition_id || 'nominal_counterparty_controls_nothing';
+    runWbAction('/workbench/evidence', {
+      unit_id:'C2', condition_id:cid, status:'confirmed', scope_mode:'explicit',
+      quote:'For C2, intermediary E holds exclusive signing authority over the payout account and Subsidiary B has no refund control.'
+    });
+  });
+  byId('wbQuickAmbig').addEventListener('click', () => {
+    const cid = wbProjection?.rules?.[0]?.condition_id || 'nominal_counterparty_controls_nothing';
+    runWbAction('/workbench/evidence', {
+      unit_id:'', condition_id:cid, status:'refuted', scope_mode:'ambiguous',
+      quote:'Signed authorization covers either C1 or C2 without naming which tranche.'
+    });
+  });
+  byId('wbClearEv').addEventListener('click', () => runWbAction('/workbench/evidence', {action:'clear'}));
+  byId('wbExportFlow').addEventListener('click', () => downloadRl('flow.rl', 'structmem-flow.rl'));
+  byId('wbExportRules').addEventListener('click', () => downloadRl('rules.rl', 'structmem-rules-' + (currentPack?.id || 'pack') + '.rl'));
+  byId('wbExportProduct').addEventListener('click', () => downloadRl('product.rl', 'structmem-orthogonal-product.rl'));
+  byId('wbImportBtn').addEventListener('click', () => byId('wbImportInput').click());
+  byId('wbImportInput').addEventListener('change', async e => {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = '';
+    if (!file) return;
+    const st = byId('wbStatus');
+    st.textContent = 'Importing ' + file.name + '…';
+    try {
+      const res = await api.wbUploadRl(file);
+      if (res.registered_pack) {
+        const key = addPackOption(res.registered_pack);
+        packChoice.value = key;
+        await loadPack(key);
+        st.textContent = 'Loaded Axis Y rules.rl: ' + file.name + ' (' + res.import.mechanism_count + ' mechanisms)';
+      } else {
+        renderWorkbench(res.projection);
+        st.textContent = 'Imported ' + res.import.imported_role + ' from ' + file.name
+          + ' (' + res.import.node_count + ' nodes, ' + res.import.edge_count + ' edges)';
+      }
+    } catch (err) {
+      st.textContent = err.message;
+    }
+  });
+
   makeTransport().packs().then(info=>{
     info.packs.forEach(addPackOption);
     filePicker.hidden=!info.file_picker;
@@ -1629,23 +2249,36 @@ def make_handler(
     extra_services: tuple[StructMemService, ...] = (),
     *,
     open_existing: Callable[[Path], StructMemService] | None = None,
+    workbench: StateFlowWorkbench | None = None,
 ):
     default_service = service
     services = {service.store.pack["id"]: service for service in (default_service, *extra_services)}
     if len(services) != 1 + len(extra_services):
         raise ValueError("Registered stores must have distinct pack IDs.")
     filenames: dict[str, str] = {}
+    wb = workbench if workbench is not None else StateFlowWorkbench()
+    uploaded_rule_dir: Path | None = None
+
+    def ensure_upload_dir() -> Path:
+        nonlocal uploaded_rule_dir
+        if uploaded_rule_dir is None:
+            uploaded_rule_dir = Path(tempfile.mkdtemp(prefix="structmem-uploaded-rl-"))
+            atexit.register(shutil.rmtree, uploaded_rule_dir, True)
+        return uploaded_rule_dir
 
     def pack_entry(key: str) -> dict:
         return {**services[key].store.pack, "key": key, **({"filename": filenames[key]} if key in filenames else {})}
 
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8", extra_headers: dict[str, str] | None = None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Vary", PACK_HEADER)
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(body)
 
@@ -1724,6 +2357,24 @@ def make_handler(
                 return self._json(200, graph_overview(service))
             if self.path == "/memories":
                 return self._send(200, json.dumps(service.store.list_memories(), ensure_ascii=False).encode("utf-8"))
+            if self.path == "/workbench/state":
+                return self._json(200, wb.project_onto_rules(service.store))
+            if self.path == "/workbench/export/flow.rl":
+                data = wb.export_flow_rl_bytes()
+                return self._send(200, data, "application/octet-stream", {
+                    "Content-Disposition": 'attachment; filename="structmem-flow.rl"',
+                })
+            if self.path == "/workbench/export/rules.rl":
+                data = wb.export_rules_rl_bytes(service.store)
+                safe_pack = re.sub(r"[^A-Za-z0-9._\-]", "_", service.store.pack.get("id", "rules"))
+                return self._send(200, data, "application/octet-stream", {
+                    "Content-Disposition": f'attachment; filename="structmem-rules-{safe_pack}.rl"',
+                })
+            if self.path == "/workbench/export/product.rl":
+                data = wb.export_product_rl_bytes(service.store)
+                return self._send(200, data, "application/octet-stream", {
+                    "Content-Disposition": 'attachment; filename="structmem-orthogonal-product.rl"',
+                })
             return self._send(404, json.dumps({"error": "not_found"}).encode("utf-8"))
 
         def do_POST(self):
@@ -1738,6 +2389,46 @@ def make_handler(
                 return self._json(400, {"error": "Invalid Content-Length."})
             if length < 0:
                 return self._json(400, {"error": "Invalid Content-Length."})
+            if self.path == "/workbench/import_rl":
+                if length == 0 or length > 20 * 1024 * 1024:
+                    return self._json(400, {"error": "Uploaded .rl must be between 1 byte and 20 MB."})
+                raw_payload = self.rfile.read(length)
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                filename = Path(self.headers.get("X-Filename") or "uploaded.rl").name
+                if "application/json" in ctype:
+                    try:
+                        parsed = json.loads(raw_payload.decode("utf-8"))
+                        filename = Path(str(parsed.get("filename") or filename)).name
+                        raw_bytes = base64.b64decode(str(parsed.get("base64") or ""), validate=True)
+                    except Exception as exc:
+                        return self._json(400, {"error": f"Invalid base64 .rl payload: {exc}"})
+                else:
+                    raw_bytes = raw_payload
+                try:
+                    info = wb.import_rl_bytes(raw_bytes, filename=filename)
+                except ValueError as exc:
+                    return self._json(422, {"error": str(exc)})
+                registered_pack = None
+                if info["imported_role"] == "mechanism_rules":
+                    key = f"uploaded-{len(filenames) + 1}"
+                    while key in services:
+                        key += "-rl"
+                    dest = ensure_upload_dir() / f"{key}.rl"
+                    dest.write_bytes(raw_bytes)
+                    try:
+                        verify_graph_file(dest)
+                        opened = open_existing(dest) if open_existing is not None else StructMemService(db_path=str(dest), mechanism_pack=None)
+                        services[key] = opened
+                        filenames[key] = filename
+                        registered_pack = pack_entry(key)
+                        service = opened
+                    except Exception as exc:
+                        return self._json(422, {"error": f"Uploaded mechanism pack could not be opened: {exc}"})
+                return self._json(200, {
+                    "import": info,
+                    "registered_pack": registered_pack,
+                    "projection": wb.project_onto_rules(service.store),
+                })
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             except (ValueError, RecursionError) as e:
@@ -1797,6 +2488,49 @@ def make_handler(
                     input_source=str(body.get("input_source") or "http://verify"),
                 )
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
+
+            if self.path == "/workbench/preset":
+                try:
+                    wb.load_preset(str(body.get("preset") or "multistream"))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, wb.project_onto_rules(service.store))
+
+            if self.path == "/workbench/node":
+                try:
+                    if body.get("action") == "delete":
+                        wb.delete_node(str(body.get("id") or ""))
+                    else:
+                        wb.upsert_node(body)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, wb.project_onto_rules(service.store))
+
+            if self.path == "/workbench/edge":
+                try:
+                    action = body.get("action")
+                    if action == "delete":
+                        wb.delete_edge(str(body.get("id") or ""))
+                    elif action == "toggle":
+                        wb.toggle_edge(str(body.get("id") or ""), body.get("enabled"))
+                    else:
+                        wb.upsert_edge(body)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, wb.project_onto_rules(service.store))
+
+            if self.path == "/workbench/evidence":
+                try:
+                    action = body.get("action")
+                    if action == "delete":
+                        wb.delete_evidence(str(body.get("id") or ""))
+                    elif action == "clear":
+                        wb.clear_evidence()
+                    else:
+                        wb.add_evidence(body)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, wb.project_onto_rules(service.store))
 
             return self._send(404, json.dumps({"error": "not_found"}).encode("utf-8"))
 

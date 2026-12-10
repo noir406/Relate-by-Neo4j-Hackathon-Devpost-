@@ -22,7 +22,7 @@ import re
 from typing import Any
 import unicodedata
 
-from .evolution import CONFIRMED, PENDING, REFUTED, REVIEWER_CONFLICT, check_edges
+from .evolution import CONFIRMED, PENDING, REFUTED, REVIEWER_CONFLICT, check_edges, check_edges_by_stream
 from .llm_client import OpenAICompatClient, extract_json_object
 from .store import RelateMemoryStore
 from .streams import extract_payment_streams
@@ -773,10 +773,38 @@ def review_prepayment(
     context = store.query_mechanism_context(root, max_next_hops=None)
     clues = review_fact_clues(text, facts) if kind != "retained" else {}
     submitted = condition_evidence or {}
+    stream_edge_checks = check_edges_by_stream(context["evolves_to"], payment_streams, text, submitted)
+    stream_rollups = stream_edge_checks.get("edge_rollups", {})
     evolution_paths = []
     pruned_paths = []
     for edge in check_edges(context["evolves_to"], text, submitted):
         condition_id = edge["condition_id"]
+        rollup = stream_rollups.get(condition_id) if condition_id in submitted else None
+        if rollup:
+            edge = dict(edge)
+            edge["trigger_status"] = rollup["aggregate_status"]
+            edge["stream_states"] = rollup["by_stream"]
+            edge["open_streams"] = rollup["open_streams"]
+            edge["pruned_streams"] = rollup["pruned_streams"]
+            edge["confirmed_streams"] = rollup["confirmed_streams"]
+            if rollup["ambiguous_scope_quotes"] and rollup["aggregate_status"] == PENDING:
+                edge["acceptance_verdict"] = "scope_clarification_required"
+                edge["acceptance_reason"] = (
+                    "Submitted evidence does not uniquely identify which payment stream it covers; "
+                    "clarify the specific payment stream before pruning."
+                )
+            elif rollup["aggregate_status"] == PENDING and rollup["pruned_streams"]:
+                edge["acceptance_verdict"] = "partial_stream_pruned"
+                edge["acceptance_reason"] = (
+                    f"Pruned only for {', '.join(rollup['pruned_streams'])}; "
+                    f"remains open for {', '.join(rollup['open_streams'])}."
+                )
+            elif rollup["aggregate_status"] == CONFIRMED and rollup["pruned_streams"]:
+                edge["acceptance_verdict"] = "stream_scoped_confirmed"
+                edge["acceptance_reason"] = (
+                    f"Confirmed for {', '.join(rollup['confirmed_streams'])}; "
+                    f"pruned for {', '.join(rollup['pruned_streams'])}."
+                )
         priority, clue = clues.get(condition_id, (0, ""))
         if edge["clue_hit"]:
             priority, clue = 3, edge["matched_clues"][0]
@@ -868,6 +896,7 @@ def review_prepayment(
         "payment_streams": payment_streams,
         "structural_warnings": structural_warnings,
         "stream_graph": stream_graph,
+        "stream_edge_checks": stream_edge_checks,
         "assessment": kind,
         "match": {**primary, "source": "synthetic"},
         "counterexamples": [{**row, "source": "synthetic"} for row in counterexamples],

@@ -18,6 +18,8 @@ Flat vector RAG retrieves paragraphs with similar surface keywords—and fails w
    Swap a single `.rl` file to replace the entire connected reasoning layer—ontology (`:Mechanism`), disambiguation boundaries (`:CONFUSABLE_WITH`), conditional next-hop warnings (`:EVOLVES_TO`), persisted Cypher 25 `relate.Vector` embeddings (`m.emb`), anchored cases (`:PersonalMemory`), and quantitative axiom bindings (`:Axiom`).
 3. **Cypher 25 Native `relate.Vector` Hybrid Retrieval & Deterministic / Lean 4 Verification (`B75`, `B76`, `B78`)**  
    Single-query Cypher 25 `vector.similarity.cosine()` combined with graph edge traversal inside `.rl`, paired with exact rational verifiers for Base-Rate Fallacy (`B75`, including zero-key offline prose auto-extraction), Simpson's Reversal (`B76`), and Discrete Ergodicity Breaking (`B78`), plus opt-in real local **Lean 4** theorem compilation (`--lean`).
+4. **Live Orthogonal State-Transition `.rl` Workbench & 3D Sphere Fiber-Bundle Linkage (`Flow.rl ⊗ Rules.rl`)**  
+   Separates live instance / funding-flow / state-transition graphs (**Axis X: `flow.rl`**) from reusable domain rule packs (**Axis Y: `rules.rl`**). Evaluates every `(Instance Unit × Rule Edge)` cell independently (so refuting stream `C1` never prunes `C2`/`C3`, and ambiguous `"C1 or C2"` blocks pruning), detects cross-contract entity/subcontracting/cash-sweep cycles via native Relate Cypher `*2..6` with 1-click counterfactual edge cuts, exports separate (`flow.rl`, `rules.rl`) or composite orthogonal (`product.rl` with `:ProductState` + `:PRODUCT_TRANSITION`) binary `.rl` files, supports live `.rl` re-import, and projects orbital fiber satellites (`r = 1.18`) directly onto the 3D Mechanism Sphere (`r = 1.0`).
 
 ---
 
@@ -75,7 +77,10 @@ python demo_dlc_swap.py
 # Add --lean if local Lean 4 (`lean` on PATH) is installed for live theorem compilation:
 python demo_dlc_swap.py --lean
 
-# 5. Reproducible Evaluations (all work 100% offline; add --env-file .env for BYOK LLM)
+# 5. Orthogonal State-Transition .rl Workbench Demo (Flow.rl ⊗ Rules.rl, Cycles *2..6, Separate & Composite .rl Export)
+python demo_orthogonal_rl.py
+
+# 6. Reproducible Evaluations (all work 100% offline; add --env-file .env for BYOK LLM)
 python eval_contract_review.py          # 18/18 synthetic variants (6 families x base/paraphrase/counterfactual)
 python eval_real_cases.py               # 6/6 verified public procurement & US FAR/SEC contract clauses (54/54 checks)
 python eval_flat_baseline.py            # Flat keyword baseline vs full Relate review pipeline

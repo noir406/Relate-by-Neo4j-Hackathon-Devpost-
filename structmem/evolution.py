@@ -225,3 +225,173 @@ def confirmed_paths(
                 })
         frontier = follow
     return paths
+
+
+def detect_mechanism_cycles(
+    store: RelateMemoryStore,
+    start_id: str,
+    first_edges: list[dict[str, Any]],
+    query: str,
+    evidence: dict[str, Any],
+    fanout: int = 4,
+    max_depth: int = 4,
+) -> list[dict[str, Any]]:
+    """Detect closed feedback loops (e.g., B38 -> B78 -> B46 -> B38 or B37a <-> B17b) along confirmed EVOLVES_TO edges."""
+    loops: list[dict[str, Any]] = []
+    seen: set[tuple[str, ...]] = set()
+    frontier = [([start_id], [], first_edges)]
+    for depth in range(max(2, min(int(max_depth), 5))):
+        next_frontier = []
+        for chain, steps, edges in frontier:
+            for edge in edges:
+                if edge["trigger_status"] != CONFIRMED:
+                    continue
+                target = edge["to_id"]
+                if target in chain:
+                    start_idx = chain.index(target)
+                    loop_ids = [*chain[start_idx:], target]
+                    loop_steps = [*steps[start_idx:], edge]
+                    core = loop_ids[:-1]
+                    best = min(range(len(core)), key=lambda i: core[i:] + core[:i])
+                    sig = tuple(core[best:] + core[:best])
+                    if sig not in seen:
+                        seen.add(sig)
+                        loops.append({
+                            "mechanism_ids": loop_ids,
+                            "hops": len(loop_steps),
+                            "steps": loop_steps,
+                            "kind": "mechanism_feedback_loop",
+                        })
+                    continue
+                if depth + 1 < max_depth:
+                    extended = [*chain, target]
+                    progress = [*steps, edge]
+                    outgoing = store.evolution_neighbors(target, None) if fanout else []
+                    next_checks = check_edges(outgoing, query, evidence)[:fanout]
+                    next_frontier.append((extended, progress, next_checks))
+        frontier = next_frontier
+    return loops
+
+
+_AMBIGUOUS_SCOPE = re.compile(
+    r"(?:C\d+\s*(?:或|或者|or)\s*C\d+|(?:either|one of)\s+[^.;\n]{0,40}\bor\b|其中一笔|某(?:一)?笔|任一笔)",
+    re.I,
+)
+_ALL_STREAMS_SCOPE = re.compile(
+    r"(?:全部|所有)(?:款项|付款|批次|笔)|(?:all|every)\s+(?:payments?|streams?|tranches?|installments?|instalments?)",
+    re.I,
+)
+
+
+def _resolve_stream_ref(stream: dict[str, Any], index: int) -> str:
+    ref = str(stream.get("stream_ref") or "").strip()
+    if ref:
+        return ref
+    label = str(stream.get("label") or "").strip()
+    m = re.match(r"^(C\d+|S\d+|T\d+|P\d+)\b", label, re.I)
+    return m.group(1) if m else f"S{index}"
+
+
+def check_edges_by_stream(
+    edges: list[dict[str, Any]],
+    streams: list[dict[str, Any]],
+    query: str,
+    evidence: dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluate shared edge rules per PaymentStream so refuting C1 never prunes C2/C3.
+
+    Rules:
+      - When a contract has >= 2 distinct streams (e.g. C1, C2, C3), evidence for an edge
+        must bind to a specific `stream_id` (or explicitly cover all streams).
+      - Ambiguous disjunctions (e.g., "C1 或 C2" / "either C1 or C2") or unscoped quotes
+        cannot prune other streams; they return `scope_clarification_required`.
+      - Refuting C1 + confirming C2 evaluates independently (C1=refuted, C2=confirmed, C3=pending)
+        instead of falsely colliding into a contract-level `reviewer_conflict`.
+      - Conflict (`reviewer_conflict`) fires only when the SAME stream receives opposing
+        verified observations.
+    """
+    if len(streams) < 2:
+        return {"scoped": False, "streams": [], "edge_rollups": {}}
+
+    stream_refs = [_resolve_stream_ref(s, i) for i, s in enumerate(streams, 1)]
+    ref_set = {r.casefold(): r for r in stream_refs}
+    per_stream_results: list[dict[str, Any]] = []
+    rollup_by_cond: dict[str, dict[str, Any]] = {}
+
+    for edge in edges:
+        cid = edge.get("condition_id") or ""
+        if not cid:
+            continue
+        raw_supplied = evidence.get(cid)
+        raw_obs = [o for o in _observations(raw_supplied) if isinstance(o, dict) and o.get("status") in ("confirmed", "refuted")]
+        obs_by_stream: dict[str, list[dict[str, Any]]] = {r: [] for r in stream_refs}
+        ambiguous_quotes: list[str] = []
+
+        for obs in raw_obs:
+            quote = str(obs.get("quote") or "")
+            if _AMBIGUOUS_SCOPE.search(quote):
+                ambiguous_quotes.append(quote)
+                continue
+            explicit = str(obs.get("stream_id") or "").strip()
+            if explicit and explicit.casefold() in ref_set:
+                obs_by_stream[ref_set[explicit.casefold()]].append(obs)
+                continue
+            if _ALL_STREAMS_SCOPE.search(quote):
+                for r in stream_refs:
+                    obs_by_stream[r].append(obs)
+                continue
+            # Infer single stream ONLY if the quote uniquely names one stream ref (e.g. C1, not C2)
+            mentioned = [r for r in stream_refs if re.search(rf"(?<!\w){re.escape(r)}(?!\w)", quote, re.I)]
+            if len(mentioned) == 1:
+                obs_by_stream[mentioned[0]].append(obs)
+            else:
+                ambiguous_quotes.append(quote)
+
+        stream_states: dict[str, dict[str, Any]] = {}
+        for r in stream_refs:
+            scoped_ev = {cid: {"observations": obs_by_stream[r]}} if obs_by_stream[r] else {}
+            [checked] = check_edges([edge], query, scoped_ev)
+            if not obs_by_stream[r] and ambiguous_quotes:
+                checked["acceptance_verdict"] = "scope_clarification_required"
+                checked["acceptance_reason"] = (
+                    f"Submitted evidence does not uniquely identify whether it applies to {r}; "
+                    "specify stream_id or cite a passage binding that payment."
+                )
+            stream_states[r] = {
+                "stream_id": r,
+                "trigger_status": checked["trigger_status"],
+                "acceptance_verdict": checked["acceptance_verdict"],
+                "acceptance_reason": checked["acceptance_reason"],
+                "source_quotes": checked["source_quotes"],
+                "conflict_quotes": checked["conflict_quotes"],
+            }
+
+        statuses = {st["trigger_status"] for st in stream_states.values()}
+        if REVIEWER_CONFLICT in statuses:
+            aggregate = REVIEWER_CONFLICT
+        elif statuses == {REFUTED}:
+            aggregate = REFUTED
+        elif CONFIRMED in statuses:
+            aggregate = CONFIRMED
+        else:
+            aggregate = PENDING
+
+        rollup_by_cond[cid] = {
+            "condition_id": cid,
+            "to_id": edge["to_id"],
+            "aggregate_status": aggregate,
+            "ambiguous_scope_quotes": ambiguous_quotes,
+            "by_stream": stream_states,
+            "open_streams": [r for r, st in stream_states.items() if st["trigger_status"] != REFUTED],
+            "pruned_streams": [r for r, st in stream_states.items() if st["trigger_status"] == REFUTED],
+            "confirmed_streams": [r for r, st in stream_states.items() if st["trigger_status"] == CONFIRMED],
+        }
+
+    for r, s in zip(stream_refs, streams, strict=True):
+        per_stream_results.append({
+            "stream_id": r,
+            "label": s.get("label", ""),
+            "edges": {cid: info["by_stream"][r] for cid, info in rollup_by_cond.items()},
+        })
+
+    return {"scoped": True, "streams": per_stream_results, "edge_rollups": rollup_by_cond}

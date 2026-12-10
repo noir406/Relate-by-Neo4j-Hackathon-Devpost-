@@ -169,23 +169,35 @@ def _normalize_llm_streams(text: str, raw_streams: list[dict[str, Any]] | None) 
         is_template = bool(item.get("is_template"))
         obligor = str(item.get("refund_obligor") or "").strip()
         executor = str(item.get("refund_executor") or "").strip()
+        stream_kind = str(item.get("stream_kind") or "goods_or_service_payment").strip()
+        quote_mentions_security = any(_SECURITY_INSTRUMENT.search(q) for q in quotes)
+        is_security_stream = quote_mentions_security or (
+            stream_kind in ("security_instrument", "letter_of_credit", "bank_guarantee") and quote_mentions_security
+        )
+        # Never fire security warnings unless the stream's own verbatim quotes actually reference a security instrument.
+        if not is_security_stream:
+            is_template = False
+            if side == "vendor":
+                side = "unknown"
         findings: list[str] = []
         if refundable == "non_refundable":
             findings.append("non_refundable_exposure")
         if obligor and executor and _norm(obligor) != _norm(executor):
             findings.append("split_refund_executor_and_bearer")
-        if side == "vendor":
+        if is_security_stream and side == "vendor":
             findings.append("reversed_security_beneficiary")
-        if is_template:
+        if is_security_stream and is_template:
             findings.append("blank_security_template")
+        stream_ref = str(item.get("stream_id") or item.get("id") or "").strip()
         out.append({
+            "stream_ref": stream_ref,
             "label": str(item.get("label") or "Payment stream").strip(),
-            "stream_kind": str(item.get("stream_kind") or "goods_or_service_payment").strip(),
+            "stream_kind": stream_kind,
             "payment_recipient": str(item.get("payment_recipient") or "").strip(),
             "refund_obligor": obligor,
             "refund_executor": executor,
             "refundable": refundable,
-            "security_beneficiary": str(item.get("security_beneficiary") or "").strip(),
+            "security_beneficiary": str(item.get("security_beneficiary") or "").strip() if is_security_stream else "",
             "beneficiary_side": side,
             "is_template": is_template,
             "findings": findings,
