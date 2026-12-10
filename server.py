@@ -339,7 +339,10 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk button.primary { background: var(--action); color: var(--on-action); border-color: var(--action); }
 #structmem-review-desk button:disabled { cursor: default; opacity: .55; }
 #structmem-review-desk .edit { margin-inline-start: auto; color: var(--accent); }
-#structmem-review-desk :is(button, input, textarea, select, summary, g[role=button]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#structmem-review-desk :is(button, input, textarea, select, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#structmem-review-desk g[role=button]:focus { outline: none; }
+#structmem-review-desk g[role=button]:focus-visible .svg-edge { stroke-width: 3.2; }
+#structmem-review-desk g[role=button]:focus-visible rect.svg-node { stroke: var(--accent); stroke-width: 2.4; }
 #structmem-review-desk .editor, #structmem-review-desk .tools, #structmem-review-desk .finding, #structmem-review-desk .facts article, #structmem-review-desk .graph, #structmem-review-desk .findings { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 #structmem-review-desk .editor, #structmem-review-desk .tools { padding: 12px; }
 #structmem-review-desk label { display: block; margin-top: 8px; font-weight: 650; font-size: 12px; }
