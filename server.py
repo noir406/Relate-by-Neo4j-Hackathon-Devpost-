@@ -1855,24 +1855,8 @@ HTML_UI = r"""<!doctype html>
     byId('packControl').hidden=packChoice.options.length<2;
     return key;
   }
-  filePicker.addEventListener('click',async ()=>{
-    const status=byId('packStatus');
-    filePicker.disabled=true;
-    packChoice.disabled=true;
-    status.textContent='Choose a graph in the system file dialog…';
-    try {
-      const {pack}=await makeTransport().openFile();
-      if (!pack) {status.textContent=''; return;}
-      const key=addPackOption(pack);
-      packChoice.value=key;
-      if (key!==currentKey) await loadPack(key);
-      else status.textContent='';
-    } catch(error) {
-      status.textContent=error.message;
-    } finally {
-      filePicker.disabled=false;
-      packChoice.disabled=false;
-    }
+  filePicker.addEventListener('click',()=>{
+    byId('wbImportInput').click();
   });
   byId('mechanismPicker').addEventListener('change',event=>{
     inspectNode(event.currentTarget.value);
@@ -2353,27 +2337,37 @@ HTML_UI = r"""<!doctype html>
     e.currentTarget.value = '';
     if (!file) return;
     const st = byId('wbStatus');
+    const pst = byId('packStatus');
     st.textContent = 'Importing ' + file.name + '…';
+    pst.textContent = 'Importing ' + file.name + '…';
     try {
       const res = await api.wbUploadRl(file);
       if (res.registered_pack) {
         const key = addPackOption(res.registered_pack);
         packChoice.value = key;
         await loadPack(key);
-        st.textContent = 'Loaded Axis Y rules.rl: ' + file.name + ' (' + res.import.mechanism_count + ' mechanisms)';
+        const msg = 'Loaded Axis Y rules.rl: ' + file.name + ' (' + res.import.mechanism_count + ' mechanisms)';
+        st.textContent = msg;
+        pst.textContent = msg;
       } else {
+        byId('reviewView').hidden = true;
+        byId('graphExplorer').hidden = true;
+        byId('workbenchView').hidden = false;
         renderWorkbench(res.projection);
-        st.textContent = 'Imported ' + res.import.imported_role + ' from ' + file.name
+        const msg = 'Imported ' + res.import.imported_role + ' from ' + file.name
           + ' (' + res.import.node_count + ' nodes, ' + res.import.edge_count + ' edges)';
+        st.textContent = msg;
+        pst.textContent = '';
       }
     } catch (err) {
       st.textContent = err.message;
+      pst.textContent = err.message;
     }
   });
 
   makeTransport().packs().then(info=>{
     info.packs.forEach(addPackOption);
-    filePicker.hidden=!info.file_picker;
+    filePicker.hidden=false;
     packChoice.value=info.default;
     return loadPack(info.default);
   }).catch(error=>{byId('packStatus').textContent=error.message;});
