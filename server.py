@@ -537,7 +537,7 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk .wb-panel h2 { font-size:15px; }
 #structmem-review-desk .wb-panel h3 { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin-top:4px; }
 #structmem-review-desk #wbCanvasWrap { border:1px solid var(--line); border-radius:8px; background:var(--raised); overflow:hidden; }
-#structmem-review-desk #wbFlowSvg { display:block; width:100%; height:260px; }
+#structmem-review-desk #wbFlowSvg { display:block; width:100%; height:295px; }
 #structmem-review-desk .wb-alert { padding:8px 10px; border-radius:7px; border:1px solid color-mix(in srgb,var(--red) 45%,var(--line)); background:color-mix(in srgb,var(--red) 10%,var(--surface)); color:var(--red); font-size:12px; font-weight:600; }
 #structmem-review-desk .wb-list { display:grid; gap:6px; max-height:220px; overflow:auto; }
 #structmem-review-desk .wb-item { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:var(--raised); font-size:12px; }
@@ -1916,10 +1916,10 @@ HTML_UI = r"""<!doctype html>
     const svg = byId('wbFlowSvg');
     const nodes = proj.flow.nodes || [];
     const edges = proj.flow.edges || [];
-    const w = 520, h = 260;
+    const w = 660, h = 300;
     svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
     const defs = svgItem('defs', {});
-    for (const [id, col] of [['wb-arr','#6c859e'],['wb-arr-cyc','#d13c50'],['wb-arr-off','#9aa6b2']]) {
+    for (const [id, col] of [['wb-arr','#547ba3'],['wb-arr-cyc','#d13c50'],['wb-arr-off','#9aa6b2']]) {
       const m = svgItem('marker', {id, viewBox:'0 0 8 8', refX:7, refY:4, markerWidth:6, markerHeight:6, orient:'auto'});
       m.append(svgItem('path', {d:'M0 0 8 4 0 8Z', fill:col}));
       defs.append(m);
@@ -1934,41 +1934,102 @@ HTML_UI = r"""<!doctype html>
       for (let i = 0; i + 1 < cyc.nodes.length; i++) cyclePairs.add(cyc.nodes[i] + '->' + cyc.nodes[i+1]);
     }
     const pos = new Map();
-    const groups = {Entity:[], Stream:[], State:[]};
-    nodes.forEach(n => (groups[n.kind] || groups.Entity).push(n));
-    const lanes = [groups.Entity, groups.Stream, groups.State].filter(g => g.length);
-    lanes.forEach((lane, li) => {
-      const y = lanes.length === 1 ? h/2 : 46 + li * ((h - 92) / (lanes.length - 1));
-      lane.forEach((n, ni) => {
-        const x = lane.length === 1 ? w/2 : 60 + ni * ((w - 120) / (lane.length - 1));
+    const entities = nodes.filter(n => n.kind === 'Entity');
+    const bottomNodes = nodes.filter(n => n.kind !== 'Entity');
+    const hasBottom = bottomNodes.length > 0;
+
+    // Place Entity nodes on an open non-collinear ellipse so edges never slice through intermediate boxes
+    if (entities.length === 1) {
+      pos.set(entities[0].id, [w/2, hasBottom ? 112 : h/2]);
+    } else if (entities.length === 2) {
+      pos.set(entities[0].id, [w*0.28, hasBottom ? 112 : h/2]);
+      pos.set(entities[1].id, [w*0.72, hasBottom ? 112 : h/2]);
+    } else if (entities.length > 2) {
+      const cx = w / 2, cy = hasBottom ? 116 : h / 2;
+      const rx = Math.min(245, 130 + entities.length * 22);
+      const ry = hasBottom ? 70 : 96;
+      entities.forEach((n, i) => {
+        const ang = Math.PI + (i / entities.length) * Math.PI * 2;
+        pos.set(n.id, [cx + rx * Math.cos(ang), cy + ry * Math.sin(ang)]);
+      });
+    }
+    if (hasBottom) {
+      const y = entities.length ? 264 : h / 2;
+      bottomNodes.forEach((n, i) => {
+        const x = bottomNodes.length === 1 ? w / 2 : 95 + i * ((w - 190) / (bottomNodes.length - 1));
         pos.set(n.id, [x, y]);
       });
-    });
-    const edgeCounts = new Map();
+    }
+
+    // Draw subtle dashed stream-to-entity anchor threads so Stream pills visually bind to their route
+    const threadLayer = svgItem('g', {opacity:.28});
+    svg.append(threadLayer);
+    for (const s of bottomNodes.filter(n => n.kind === 'Stream')) {
+      const sp = pos.get(s.id);
+      if (!sp) continue;
+      const touched = new Set();
+      for (const e of edges) {
+        if (e.enabled && e.stream_id === s.id) { touched.add(e.from); touched.add(e.to); }
+      }
+      for (const eid of touched) {
+        const ep = pos.get(eid);
+        if (!ep) continue;
+        threadLayer.append(svgItem('line', {x1:sp[0], y1:sp[1]-14, x2:ep[0], y2:ep[1]+14, stroke:'#4a83bd', 'stroke-width':1.1, 'stroke-dasharray':'3 4'}));
+      }
+    }
+
+    // Group parallel edges with identical (from, to, type, enabled) so labels like PAYS (C1, C2, C3) stay crisp
+    const grouped = [];
+    const groupMap = new Map();
     for (const e of edges) {
+      const gk = [e.from, e.to, e.type, e.enabled ? '1' : '0'].join('|');
+      let g = groupMap.get(gk);
+      if (!g) {
+        g = {from:e.from, to:e.to, type:e.type, enabled:e.enabled, streams:[]};
+        groupMap.set(gk, g);
+        grouped.push(g);
+      }
+      if (e.stream_id && !g.streams.includes(e.stream_id)) g.streams.push(e.stream_id);
+    }
+
+    const edgeLayer = svgItem('g', {});
+    const labelLayer = svgItem('g', {});
+    const nodeLayer = svgItem('g', {});
+    svg.append(edgeLayer, nodeLayer, labelLayer);
+
+    const pairSeen = new Map();
+    const hasReverse = new Set(grouped.map(g => g.from + '->' + g.to));
+    for (const e of grouped) {
       const a = pos.get(e.from), b = pos.get(e.to);
       if (!a || !b) continue;
       const pairKey = e.from + '->' + e.to;
-      const idx = edgeCounts.get(pairKey) || 0;
-      edgeCounts.set(pairKey, idx + 1);
+      const idx = pairSeen.get(pairKey) || 0;
+      pairSeen.set(pairKey, idx + 1);
       const isCyc = e.enabled && cyclePairs.has(pairKey);
       const dx = b[0]-a[0], dy = b[1]-a[1], len = Math.hypot(dx,dy) || 1;
-      const nx = -dy/len, ny = dx/len, curve = (idx ? (idx%2?1:-1)*22*Math.ceil(idx/2) : (cyclePairs.has(e.to+'->'+e.from)?18:0));
+      const nx = -dy/len, ny = dx/len;
+      const baseBend = hasReverse.has(e.to + '->' + e.from) ? 26 : 12;
+      const curve = idx === 0 ? baseBend : baseBend + (idx % 2 ? 1 : -1) * 28 * Math.ceil(idx / 2);
       const mx = (a[0]+b[0])/2 + nx*curve, my = (a[1]+b[1])/2 + ny*curve;
-      const sx = a[0] + dx/len*24, sy = a[1] + dy/len*16, tx = b[0] - dx/len*24, ty = b[1] - dy/len*16;
+      const pad = 38;
+      const sx = a[0] + dx/len*Math.min(pad, len*0.28), sy = a[1] + dy/len*Math.min(20, len*0.28);
+      const tx = b[0] - dx/len*Math.min(pad, len*0.28), ty = b[1] - dy/len*Math.min(20, len*0.28);
       const stroke = !e.enabled ? '#9aa6b2' : isCyc ? '#d13c50' : '#4a7299';
-      const pAttrs = {d:'M'+sx+' '+sy+' Q'+mx+' '+my+' '+tx+' '+ty, fill:'none', stroke, 'stroke-width':isCyc?2.5:1.6,
+      const pAttrs = {d:'M'+sx+' '+sy+' Q'+mx+' '+my+' '+tx+' '+ty, fill:'none', stroke, 'stroke-width':isCyc?2.6:1.8,
         'marker-end':'url(#'+(!e.enabled?'wb-arr-off':isCyc?'wb-arr-cyc':'wb-arr')+')'};
       if (!e.enabled) pAttrs['stroke-dasharray'] = '5 4';
-      svg.append(svgItem('path', pAttrs));
-      const lbl = e.stream_id ? e.type + ' (' + e.stream_id + ')' : e.type;
-      svg.append(svgItem('text', {x:mx, y:my-4, 'text-anchor':'middle', 'font-size':'9.5', fill:stroke}, lbl));
+      edgeLayer.append(svgItem('path', pAttrs));
+      const lbl = e.streams.length ? e.type + ' (' + e.streams.join(', ') + ')' : e.type;
+      const lx = (sx + 2*mx + tx) / 4, ly = (sy + 2*my + ty) / 4;
+      const bw = Math.max(46, lbl.length * 5.6 + 10);
+      labelLayer.append(svgItem('rect', {x:lx - bw/2, y:ly - 9, width:bw, height:15, rx:4, fill:dark.matches?'#182231':'#ffffff', opacity:.92, stroke, 'stroke-width':.6}));
+      labelLayer.append(svgItem('text', {x:lx, y:ly + 2, 'text-anchor':'middle', 'font-size':'9.5', 'font-weight':'650', fill:stroke}, lbl));
     }
     for (const n of nodes) {
       const [x, y] = pos.get(n.id);
       const fill = n.kind==='Stream' ? '#145aa2' : n.kind==='State' ? '#7b4bb7' : '#1f6e5c';
-      svg.append(svgItem('rect', {x:x-34, y:y-15, width:68, height:30, rx:n.kind==='Stream'?14:6, fill, opacity:.92}));
-      svg.append(svgItem('text', {x, y:y+4, 'text-anchor':'middle', 'font-size':'11', 'font-weight':'700', fill:'#ffffff'}, n.id.slice(0,11)));
+      nodeLayer.append(svgItem('rect', {x:x-36, y:y-15, width:72, height:30, rx:n.kind==='Stream'?14:7, fill, opacity:.96}));
+      nodeLayer.append(svgItem('text', {x, y:y+4, 'text-anchor':'middle', 'font-size':'11', 'font-weight':'700', fill:'#ffffff'}, n.id.slice(0,11)));
     }
   }
 
