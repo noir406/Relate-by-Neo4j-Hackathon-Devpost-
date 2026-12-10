@@ -174,6 +174,79 @@ class MCPServerAndBenchmarkTests(unittest.TestCase):
         self.assertEqual(res["summary"]["relate_orthogonal_graph"]["passed"], 12)
         self.assertEqual(res["summary"]["relate_orthogonal_graph"]["total"], 12)
 
+    def test_graph_manifest_and_l0_to_l3_graceful_degradation(self):
+        from structmem.orthogonal import StateFlowWorkbench
+
+        svc_pd = StructMemService(":memory:", mechanism_pack="project-decisions")
+        svc_an = StructMemService(":memory:", mechanism_pack="analogy-smokescreen")
+        self.addCleanup(svc_pd.close)
+        self.addCleanup(svc_an.close)
+
+        # 1. Verify :GraphManifest is written cleanly inside flow.rl, rules.rl, and product.rl
+        wb = StateFlowWorkbench()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, raw, expected_role in (
+                ("flow.rl", wb.export_flow_rl_bytes(), "state_flow"),
+                ("rules.rl", wb.export_rules_rl_bytes(svc_pd.store), "mechanism_rules"),
+                ("product.rl", wb.export_product_rl_bytes(svc_pd.store), "orthogonal_product"),
+            ):
+                p = Path(tmp) / name
+                p.write_bytes(raw)
+                with closing(relate.connect(str(p), read_only=True)) as conn:
+                    rows = conn.execute(
+                        "MATCH (g:GraphManifest) RETURN g.schema_version AS sv, g.role AS role"
+                    ).fetchall()
+                    self.assertEqual(len(rows), 1, name)
+                    self.assertEqual(rows[0]["sv"], "1.0")
+                    self.assertEqual(rows[0]["role"], expected_role)
+
+        # 2. L3_EXACT on matching pack vs L2_PARTIAL_FALLBACK with Top-3 unverified proposals on mismatched pack
+        wb.load_preset("cross-loop")
+        p_exact = wb.project_onto_rules(svc_pd.store)
+        self.assertEqual(p_exact["compatibility"]["level"], "L3_EXACT")
+        self.assertEqual(p_exact["compatibility"]["unmapped_anchors"], [])
+
+        p_l2 = wb.project_onto_rules(svc_an.store)
+        self.assertEqual(p_l2["compatibility"]["level"], "L2_PARTIAL_FALLBACK")
+        self.assertTrue(any(u["requested_anchor"] == "B38" for u in p_l2["compatibility"]["unmapped_anchors"]))
+        self.assertTrue(p_l2["compatibility"]["proposed_mappings"])
+        self.assertEqual(p_l2["compatibility"]["proposed_mappings"][0]["candidates"][0]["status"], "unverified_proposal")
+
+        # 3. L1_TOPOLOGY_ONLY: Alien external Neo4j Relate .rl (microservice CALLS cycle + drifted manifest!)
+        with tempfile.TemporaryDirectory() as tmp:
+            alien_path = Path(tmp) / "alien_services.rl"
+            with closing(relate.connect(str(alien_path))) as conn:
+                conn.execute("CREATE (:GraphManifest {schema_version: '9.9', role: 'state_flow', name: 'Microservices'})")
+                conn.execute(
+                    "CREATE (a:Service {name:'auth'}), (b:Service {name:'billing'}), (l:Service {name:'ledger'}) "
+                    "CREATE (a)-[:CALLS]->(b)-[:CALLS]->(l)-[:CALLS]->(a)"
+                )
+            alien_bytes = alien_path.read_bytes()
+
+        wb_ext = StateFlowWorkbench()
+        imp = wb_ext.import_rl_bytes(alien_bytes, "alien_services.rl")
+        self.assertEqual(imp["imported_role"], "generic_external_graph")
+        self.assertEqual(imp["compatibility_level"], "L1_TOPOLOGY_ONLY")
+        self.assertEqual(imp["unrecognized_labels"], ["Service"])
+        self.assertEqual(imp["unrecognized_edge_types"], ["CALLS"])
+        self.assertTrue(len(imp["manifest_warnings"]) >= 2)  # schema_version 9.9 + drift warning
+
+        p_l1 = wb_ext.project_onto_rules(svc_pd.store)
+        self.assertEqual(p_l1["compatibility"]["level"], "L1_TOPOLOGY_ONLY")
+        self.assertEqual(len(p_l1["topology"]["cycles"]), 1)
+        self.assertEqual(p_l1["topology"]["cycles"][0]["hops"], 3)
+        self.assertTrue(p_l1["compatibility"]["hub_nodes"])
+        self.assertTrue(p_l1["compatibility"]["cycle_breaking_edges"])
+
+        # 4. Unrecognized raw-text signal radar ("written in contract, but offline extractor missed it")
+        wb_txt = StateFlowWorkbench()
+        wb_txt.load_from_documents([
+            {"doc_id": "odd-1", "text": "Notwithstanding clause 9, an informal cash sweep mechanism operates on Fridays."},
+        ])
+        p_txt = wb_txt.project_onto_rules(svc_pd.store)
+        self.assertEqual(len(p_txt["compatibility"]["unmapped_text_spans"]), 1)
+        self.assertIn("cash sweep", p_txt["compatibility"]["unmapped_text_spans"][0]["quote"])
+
 
 if __name__ == "__main__":
     unittest.main()

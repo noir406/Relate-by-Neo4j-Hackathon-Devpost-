@@ -60,9 +60,10 @@ python server.py --port 8765 --db :memory: --demo-packs
 ### Shot 6 · 1:33–1:45 — Verifiable Proof & Headless MCP Closing
 - **Actions**:
   - Switch briefly to terminal / README summary card showing:
-    - `76 / 76` unit tests OK (100% offline, zero API keys; optional BYOK LLM & Lean 4 numeric verifier)
+    - `77 / 77` unit tests OK (100% offline, zero API keys; optional BYOK LLM & Lean 4 numeric verifier)
+    - **Self-Describing `:GraphManifest` & L0–L3 Graceful Degradation** (exact `L3`, semantic proposal `L2`, alien external `.rl` pure-topology `L1`)
     - **12-task 3-Arm Structural Benchmark (`eval_orthogonal_benchmark.py`)**: `flat_contract_rules` (`2/12`) vs. `flat_independent_rows` (`4/12`) vs. Neo4j Relate (`12/12`)
     - **Real SEC 3-arm ablation**: `pure_flat` (`0/4` checks, `1/7` actions) → Relate `graph` (**`3/4` checks, `7/7` actions**, `100%` safe controls clean)
     - Headless Python SDK, CLI, and zero-dependency stdio **MCP Server (`structmem_mcp.py`)**
 - **Voiceover**:
-  > "Everything runs 100% offline with 76 passing tests, an orthogonal benchmark where Relate scores 12 out of 12 versus 4 out of 12 for flat tables, real SEC contract ablations, and a headless Python SDK and MCP server—all powered by Neo4j Relate `.rl`."
+  > "Everything runs 100% offline with 77 passing tests, an orthogonal benchmark where Relate scores 12 out of 12 versus 4 out of 12 for flat tables, real SEC contract ablations, and a headless Python SDK and MCP server—all powered by Neo4j Relate `.rl`."

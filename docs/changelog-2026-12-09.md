@@ -63,3 +63,12 @@ Baseline: `9a9ff94` (`Fix prepayment and B75 input edge cases`)
 - **Multi-Document Raw Text → Live `flow.rl` + Figure-8 Dual-Loop Overlap**: Added `StateFlowWorkbench.load_from_documents()` + `POST /workbench/from_documents` (connecting `entity_graph.py` directly into live `flow.rl`) and built-in `figure8` dual-cycle preset (`Alpha->Beta->Gamma->Alpha` overlapping `Beta->Delta->Epsilon->Beta` on shared hub `Beta`).
 - **3-Arm Structural & Orthogonal Benchmark (`eval_orthogonal_benchmark.py`, 12 tasks)**: `flat_contract_rules` **`2/12`** vs. `flat_independent_rows` **`4/12`** vs. `relate_orthogonal_graph` **`12/12`** across multi-stream isolation, shared-entity broadcast (`CONTROLS*1..4` & counterfactual cuts), raw multi-doc `*2..6` cycles, and figure-8 dual-loop pruning/broadcast.
 - **Verification & Submission Assets**: Updated `docs/DEMO_SCRIPT_90S.md`, `docs/DEVPOST_SUBMISSION.md`, and `README.md`; `python -X utf8 -B -m unittest discover -s tests -q` **76 / 76 OK**; privacy scan `0` hits.
+
+### 9. Self-Describing `:GraphManifest`, L0–L3 Graceful Degradation & Unrecognized-Payload Audit (`structmem/orthogonal.py`, `server.py`, `tests/test_mcp_and_benchmark.py`)
+- **Self-Describing `.rl` Protocol (`:GraphManifest`)**: Embedded `(:GraphManifest {schema_version:'1.0', role, domain, capabilities_json, cycle_edge_types_json, broadcast_edge_types_json, provides_anchors_json})` in exported `flow.rl`, `rules.rl`, and `orthogonal_product.rl`, with live Cypher drift/version checking on import.
+- **L0–L3 Compatibility & Unrecognized-Payload Audit**:
+  - `L3_EXACT`: all anchors match Axis Y.
+  - `L2_PARTIAL_FALLBACK`: missing anchors explicitly flagged with Top-3 unverified semantic mapping proposals (`status: "unverified_proposal"`).
+  - `L1_TOPOLOGY_ONLY`: imports ANY external Neo4j Relate `.rl` (e.g., `(:Service)-[:CALLS]->(:Service)`), preserving custom labels/edge types with zero silent drops and running native Cypher `*2..6` cycles, hub nodes, and min-cut cycle-breaking edge suggestions.
+  - **Unrecognized Raw-Text Signal Radar (`unmapped_text_spans`)**: surfaces sentences containing high-risk domain terms that produced zero extracted edges so written clauses never vanish silently.
+- **Verification**: `python -X utf8 -B -m unittest discover -s tests -q` **77 / 77 OK** (`12.50s`), privacy scan `0` hits.

@@ -57,7 +57,8 @@ We asked: **What if an embedded, single-file Neo4j Relate (`.rl`) graph could ac
 ---
 
 ## Accomplishments That We're Proud Of
-- **76 / 76 unit tests passing**, 100% offline & zero API keys required (with optional BYOK LLM verified on live DeepSeek Flash and optional local Lean 4).
+- **77 / 77 unit tests passing**, 100% offline & zero API keys required (with optional BYOK LLM verified on live DeepSeek Flash and optional local Lean 4).
+- **Self-Describing `:GraphManifest` & L0–L3 Graceful Degradation**: Every exported `.rl` embeds a versioned `:GraphManifest` (`role`, `capabilities`, `cycle_edge_types`, `provides_anchors`) with live Cypher drift verification. Mismatched packs degrade transparently from **`L3_EXACT`** → **`L2_PARTIAL_FALLBACK`** (explicit unmapped anchors + Top-3 unverified semantic proposals) → **`L1_TOPOLOGY_ONLY`** (imports ANY alien external `.rl`—e.g. microservice `(:Service)-[:CALLS]->(:Service)` cycles—preserving custom labels/edges with hubs and min-cut cycle breakers) → **`L0_EMPTY`**, plus an unrecognized-text signal radar so high-risk clauses never disappear silently.
 - **3-Arm Structural & Orthogonal Benchmark (`eval_orthogonal_benchmark.py`, 12 deterministic tasks)**:
   - `flat_contract_rules` (shared rules, contract level): **`2 / 12`** (`0/4` multi-stream isolation, `2/4` entity broadcast, `0/2` cross-contract cycles, `0/2` figure-8 dual loops).
   - `flat_independent_rows` (per-stream flat table, no graph topology): **`4 / 12`** (`4/4` multi-stream isolation, `0/4` entity broadcast, `0/2` cross-contract cycles, `0/2` figure-8 dual loops).

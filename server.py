@@ -219,6 +219,7 @@ HTML_UI = r"""<!doctype html>
       <span id="wbStatus" class="status" role="status"></span>
     </div>
     <div id="wbSummaryBar" class="wb-summary"></div>
+    <div id="wbCompatBanner" class="wb-compat" hidden></div>
     <div class="wb-grid">
       <section class="wb-panel">
         <h2>Axis X · Live State-Transition / Flow Graph (<code>flow.rl</code>)</h2>
@@ -567,6 +568,10 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk .stream-card { border:1px solid var(--line); border-radius:8px; padding:9px 10px; background:var(--raised); display:grid; gap:4px; font-size:12px; }
 #structmem-review-desk .stream-card-top { display:flex; justify-content:space-between; align-items:center; gap:6px; }
 #structmem-review-desk .wb-bcast { display:inline-block; margin-top:3px; padding:1px 6px; border-radius:999px; font:650 10px var(--mono); background:color-mix(in srgb,var(--accent) 16%,var(--surface)); color:var(--accent); }
+#structmem-review-desk .wb-compat { padding:8px 11px; border-radius:8px; border:1px solid var(--line); background:var(--surface); font-size:12px; display:grid; gap:4px; }
+#structmem-review-desk .wb-compat.c-L3_EXACT { border-color:color-mix(in srgb,var(--green) 45%,var(--line)); background:color-mix(in srgb,var(--green) 7%,var(--surface)); }
+#structmem-review-desk .wb-compat.c-L2_PARTIAL_FALLBACK { border-color:color-mix(in srgb,var(--amber) 50%,var(--line)); background:color-mix(in srgb,var(--amber) 9%,var(--surface)); }
+#structmem-review-desk .wb-compat.c-L1_TOPOLOGY_ONLY { border-color:color-mix(in srgb,var(--blue) 50%,var(--line)); background:color-mix(in srgb,var(--blue) 8%,var(--surface)); }
 @media(pointer:coarse) { #structmem-review-desk button { min-height: 44px; } }
 </style>
 <script>
@@ -1980,6 +1985,37 @@ HTML_UI = r"""<!doctype html>
     byId('wbSummaryBar').replaceChildren(...chips.map(([k, v]) => {
       const c = create('span', '', 'chip'); c.append(create('span', k), create('strong', String(v))); return c;
     }));
+    const compat = proj.compatibility;
+    const compatBox = byId('wbCompatBanner');
+    if (compat) {
+      compatBox.hidden = false;
+      compatBox.className = 'wb-compat c-' + compat.level;
+      const lines = [];
+      const top = create('div');
+      top.append(create('strong', compat.level + ' '), create('span', '· Axis X role: ' + compat.manifest_role + ' ⊗ Axis Y: ' + proj.rules_pack.id));
+      lines.push(top);
+      if (compat.unmapped_anchors?.length) {
+        const names = [...new Set(compat.unmapped_anchors.map(a => a.requested_anchor))].join(', ');
+        const props = (compat.proposed_mappings || []).slice(0, 2).map(p =>
+          p.unit_id + ' → ' + p.candidates.map(c => c.mechanism_id + ' (' + c.score + ')').join(' / ')
+        ).join(' ; ');
+        lines.push(create('div', 'Unmapped anchors: ' + names + (props ? ' · Unverified proposals: ' + props : '')));
+      }
+      if (compat.unrecognized_edge_types?.length || compat.unrecognized_labels?.length) {
+        lines.push(create('div', 'Preserved custom schema (no silent drop): labels='
+          + JSON.stringify(compat.unrecognized_labels) + ', edges=' + JSON.stringify(compat.unrecognized_edge_types)));
+      }
+      if (compat.cycle_breaking_edges?.length) {
+        const cuts = compat.cycle_breaking_edges.slice(0, 3).map(e => e.from + ' -[' + e.type + ']-> ' + e.to + ' (breaks ' + e.breaks_cycles + ')').join(' ; ');
+        lines.push(create('div', 'L1 Min-cut cycle breakers: ' + cuts));
+      }
+      if (compat.unmapped_text_spans?.length) {
+        lines.push(create('div', 'Unrecognized text-signal spans (' + compat.unmapped_text_spans.length + '): ' + compat.unmapped_text_spans[0].quote));
+      }
+      compatBox.replaceChildren(...lines);
+    } else {
+      compatBox.hidden = true;
+    }
     renderFlowSvg(proj);
     const cycBox = byId('wbCycleAlert');
     const cycles = proj.topology.cycles || [];
