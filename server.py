@@ -1053,8 +1053,11 @@ HTML_UI = r"""<!doctype html>
     renderOverviewMap(byId('overviewMap'),true);
     if (byId('graphExplorer').hidden) return;
     byId('casePath').value = option.key;
-    byId('mapStatus').textContent = spherical ? 'Full sphere. Drag to rotate or use the arrow controls.' : hasActiveWarning ? 'Highlighted evolution edges show conditions to verify.'
-      : hasWarnings ? 'Highlighted links show distinctions for this path.' : graphData.distinctions.length ? 'Highlighted links show distinctions to check.' : network.nodes.size > 26 ? 'Local view. Find a mechanism or switch to the full sphere.' : 'Select a mechanism to inspect its cases and available paths.';
+    const compatWarn = spherical && showSphereFiber && wbProjection?.compatibility?.level === 'L2_PARTIAL_FALLBACK'
+      ? '⚠ L2_PARTIAL_FALLBACK: ' + [...new Set((wbProjection.compatibility.unmapped_anchors || []).map(a => a.requested_anchor))].join(', ') + ' missing in ' + wbProjection.rules_pack.id + ' (dashed ? satellites are fallback projections).'
+      : '';
+    byId('mapStatus').textContent = compatWarn || (spherical ? 'Full sphere. Drag to rotate or use the arrow controls.' : hasActiveWarning ? 'Highlighted evolution edges show conditions to verify.'
+      : hasWarnings ? 'Highlighted links show distinctions for this path.' : graphData.distinctions.length ? 'Highlighted links show distinctions to check.' : network.nodes.size > 26 ? 'Local view. Find a mechanism or switch to the full sphere.' : 'Select a mechanism to inspect its cases and available paths.');
     if (spherical) {
       updateGraphSummary(network.nodes.size,network.edges.length);
       renderSphereSoon();
@@ -1623,16 +1626,16 @@ HTML_UI = r"""<!doctype html>
         ctx.restore();
       }
 
-      // 4. Draw orbital satellites & clickable labels
+      // 4. Draw orbital satellites & clickable labels (hollow dashed + '?' for L2 fallback anchors!)
       ctx.save();
       ctx.font = '700 10px ui-monospace, monospace';
       for (const sat of overlay.satellites || []) {
         const q = satProj.get(sat.id);
         if (!q || q.z <= -.05) continue;
-        const col = stateColor(sat.state);
+        const isFallback = sat.anchor_match === 'fallback';
+        const col = isFallback ? (dark.matches ? '#f4cd82' : '#b06d0c') : stateColor(sat.state);
         const isSel = focusedSatId === sat.id;
-        ctx.globalAlpha = q.z > .02 ? 1 : .45;
-        ctx.fillStyle = col;
+        ctx.globalAlpha = q.z > .02 ? (isFallback ? .85 : 1) : .4;
         ctx.beginPath();
         if (sat.kind === 'Cycle') {
           ctx.rect(q.x - 5.5, q.y - 5.5, 11, 11);
@@ -1640,11 +1643,19 @@ HTML_UI = r"""<!doctype html>
           ctx.moveTo(q.x, q.y - 6.5); ctx.lineTo(q.x + 6.5, q.y);
           ctx.lineTo(q.x, q.y + 6.5); ctx.lineTo(q.x - 6.5, q.y); ctx.closePath();
         }
-        ctx.fill();
+        if (isFallback) {
+          ctx.fillStyle = theme.fill; ctx.fill();
+          ctx.setLineDash([2.5, 2]);
+          ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.fillStyle = col; ctx.fill();
+        }
         if (isSel) {
           ctx.strokeStyle = theme.ink; ctx.lineWidth = 1.8; ctx.stroke();
         }
-        const tag = sat.id.length > 16 ? sat.id.slice(0, 14) + '…' : sat.id;
+        const baseTag = sat.id.length > 16 ? sat.id.slice(0, 14) + '…' : sat.id;
+        const tag = isFallback ? baseTag + '?' : baseTag;
         const tw = ctx.measureText(tag).width + 6;
         ctx.fillStyle = theme.fill; ctx.fillRect(q.x + 8, q.y - 8, tw, 15);
         ctx.fillStyle = col; ctx.fillText(tag, q.x + 11, q.y);
@@ -1871,13 +1882,25 @@ HTML_UI = r"""<!doctype html>
     if (!wbProjection) { box.hidden = true; return; }
     const matched = (wbProjection.cells || []).filter(c => c.rule_from === mechId || c.rule_to === mechId);
     const sats = (wbProjection.sphere_overlay?.satellites || []).filter(s => s.anchor_mechanism === mechId || s.id === focusedSatId);
-    if (!matched.length && !sats.length) { box.hidden = true; return; }
+    const compat = wbProjection.compatibility;
+    const isMismatch = compat && (compat.level === 'L2_PARTIAL_FALLBACK' || compat.level === 'L1_TOPOLOGY_ONLY');
+    if (!matched.length && !sats.length && !isMismatch) { box.hidden = true; return; }
     box.hidden = false;
     const items = [];
+    if (isMismatch) {
+      const warn = create('div', '', 'wb-compat c-' + compat.level);
+      const missing = [...new Set((compat.unmapped_anchors || []).map(a => a.requested_anchor).filter(Boolean))];
+      const msg = compat.level === 'L2_PARTIAL_FALLBACK'
+        ? '⚠ ' + compat.level + ' · Anchor(s) not in ' + wbProjection.rules_pack.id + ': ' + missing.join(', ') + ' (dashed ? fallback shown; switch pack or review proposals in Workbench)'
+        : '⚠ ' + compat.level + ' · External topology-only graph (no business rule anchors matched)';
+      warn.append(create('strong', msg));
+      items.push(warn);
+    }
     if (focusedSatId) {
       const sat = (wbProjection.sphere_overlay?.satellites || []).find(s => s.id === focusedSatId);
       if (sat) {
-        const hdr = create('div', 'Selected fiber: ' + sat.label + ' [' + sat.state + ']');
+        const suffix = sat.anchor_match === 'fallback' && sat.requested_anchor ? ' [fallback: ' + sat.requested_anchor + ' ∉ pack]' : '';
+        const hdr = create('div', 'Selected fiber: ' + sat.label + ' [' + sat.state + ']' + suffix);
         hdr.style.fontWeight = '700';
         items.push(hdr);
       }
@@ -1886,6 +1909,11 @@ HTML_UI = r"""<!doctype html>
       const line = create('div');
       const pill = create('span', c.state, 'wb-pill s-' + c.state);
       line.append(create('code', c.unit_id + ' ⊗ ' + c.rule_from + '→' + c.rule_to + ' '), pill);
+      if (c.anchor_match === 'fallback') {
+        const fb = create('span', 'fallback: ' + (c.requested_anchor || 'unmapped') + ' ∉ pack', 'wb-pill s-SCOPE_AMBIGUOUS');
+        fb.style.marginLeft = '4px';
+        line.append(fb);
+      }
       if (c.reason) line.append(create('div', c.reason));
       items.push(line);
     }
