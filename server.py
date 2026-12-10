@@ -206,7 +206,8 @@ HTML_UI = r"""<!doctype html>
         <button type="button" id="wbExportRules">Export Rules .rl</button>
         <button type="button" class="primary" id="wbExportProduct">Export Orthogonal Product .rl</button>
         <button type="button" id="wbImportBtn">Import .rl…</button>
-        <button type="button" id="wbTransposeBtn" title="Mount a rules.rl pack upside-down onto Axis X for dual/cross-pack orthogonal projection">Transpose .rl → Axis X</button>
+        <button type="button" id="wbTransposeBtn" title="Mount a rules.rl pack onto Axis X for dual/cross-pack orthogonal projection">Transpose → Axis X</button>
+        <button type="button" id="wbTransposeYBtn" title="Mount any flow.rl or external .rl onto Axis Y (3D Base Sphere)">Transpose → Axis Y</button>
         <input type="file" id="wbImportInput" accept=".rl" hidden>
       </div>
     </header>
@@ -2364,6 +2365,7 @@ HTML_UI = r"""<!doctype html>
   let pendingForceAxis = '';
   byId('wbImportBtn').addEventListener('click', () => { pendingForceAxis = ''; byId('wbImportInput').click(); });
   byId('wbTransposeBtn').addEventListener('click', () => { pendingForceAxis = 'x'; byId('wbImportInput').click(); });
+  byId('wbTransposeYBtn').addEventListener('click', () => { pendingForceAxis = 'y'; byId('wbImportInput').click(); });
   byId('wbImportInput').addEventListener('change', async e => {
     const file = e.currentTarget.files?.[0];
     const axisMode = pendingForceAxis;
@@ -2372,7 +2374,7 @@ HTML_UI = r"""<!doctype html>
     if (!file) return;
     const st = byId('wbStatus');
     const pst = byId('packStatus');
-    st.textContent = (axisMode === 'x' ? 'Transposing ' : 'Importing ') + file.name + '…';
+    st.textContent = (axisMode ? 'Transposing → Axis ' + axisMode.toUpperCase() + ': ' : 'Importing ') + file.name + '…';
     pst.textContent = st.textContent;
     try {
       const res = await api.wbUploadRl(file, axisMode);
@@ -2657,11 +2659,14 @@ def make_handler(
                 else:
                     raw_bytes = raw_payload
                 try:
-                    info = wb.import_rl_bytes(raw_bytes, filename=filename, force_axis=force_axis)
+                    if force_axis == "y":
+                        raw_bytes, info = StateFlowWorkbench.transpose_to_rules_rl_bytes(raw_bytes, filename=filename)
+                    else:
+                        info = wb.import_rl_bytes(raw_bytes, filename=filename, force_axis=force_axis)
                 except ValueError as exc:
                     return self._json(422, {"error": str(exc)})
                 registered_pack = None
-                if info["imported_role"] == "mechanism_rules":
+                if info["imported_role"] in ("mechanism_rules", "transposed_flow_to_rules"):
                     key = f"uploaded-{len(filenames) + 1}"
                     while key in services:
                         key += "-rl"

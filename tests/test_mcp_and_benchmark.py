@@ -278,6 +278,23 @@ class MCPServerAndBenchmarkTests(unittest.TestCase):
         self.assertGreater(len(fallback_units), 0)
         self.assertTrue(proj["compatibility"]["proposed_mappings"])
 
+        # Symmetric reverse direction: mount a flow.rl onto Axis Y via HTTP X-Force-Axis: y!
+        flow_bytes = StateFlowWorkbench().export_flow_rl_bytes()
+        handler = make_handler(svc_pd)
+        hdr = (
+            "POST /workbench/import_rl HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            f"Content-Type: application/octet-stream\r\nX-Filename: case_flow.rl\r\nX-Force-Axis: y\r\n"
+            f"Content-Length: {len(flow_bytes)}\r\n\r\n"
+        )
+        wire = _Wire(hdr.encode("utf-8") + flow_bytes)
+        handler(wire, ("127.0.0.1", 0), None)
+        head, raw = bytes(wire.response).split(b"\r\n\r\n", 1)
+        self.assertEqual(int(head.split()[1]), 200)
+        res_y = json.loads(raw)
+        self.assertEqual(res_y["import"]["imported_role"], "transposed_flow_to_rules")
+        self.assertIsNotNone(res_y["registered_pack"])
+        self.assertGreaterEqual(res_y["import"]["mechanism_count"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1925,6 +1925,97 @@ class StateFlowWorkbench:
     # Live `.rl` Import (auto-detects state_flow, mechanism_rules, or orthogonal_product)
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def transpose_to_rules_rl_bytes(raw_bytes: bytes, filename: str = "transposed_rules.rl") -> tuple[bytes, dict[str, Any]]:
+        """Dual/Transpose mount: convert ANY flow.rl or external .rl into a valid Axis Y rules.rl pack."""
+        tmp_wb = StateFlowWorkbench()
+        info = tmp_wb.import_rl_bytes(raw_bytes, filename=filename)
+        if info["imported_role"] == "mechanism_rules":
+            return raw_bytes, info
+        state = tmp_wb.snapshot()
+        pack_id = _clean_id(f"dual-{Path(filename).stem}", "dual-pack")[:48]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "transposed_rules.rl")
+            with closing(relate.connect(dest)) as conn:
+                anchors = sorted(n["id"] for n in state["nodes"])
+                conn.execute(
+                    """
+                    CREATE (:GraphManifest {
+                        id: 'manifest', schema_version: $sv, role: 'mechanism_rules',
+                        domain: $pid, name: $name,
+                        capabilities_json: '["evolution_rules","transposed_from_flow"]',
+                        cycle_edge_types_json: '["EVOLVES_TO"]',
+                        broadcast_edge_types_json: '[]',
+                        provides_anchors_json: $anchors,
+                        updated_at: $updated_at
+                    })
+                    """,
+                    {
+                        "sv": MANIFEST_SCHEMA_VERSION,
+                        "pid": pack_id,
+                        "name": state["name"],
+                        "anchors": json.dumps(anchors),
+                        "updated_at": _utc_now(),
+                    },
+                )
+                conn.execute(
+                    "CREATE (:MechanismPack {id: $pid, version: '1.0-dual', graph_role: 'mechanism_rules'})",
+                    {"pid": pack_id},
+                )
+                for n in state["nodes"]:
+                    kind = n.get("kind") or "Entity"
+                    dom_id = "D1" if kind == "Entity" else ("D2" if kind == "Stream" else "D3")
+                    summary = " · ".join(p for p in (n.get("route"), n.get("amount"), n.get("period")) if p) or f"Transposed {kind} node from {filename}."
+                    conn.execute(
+                        """
+                        CREATE (:Mechanism {
+                            id: $id, name: $name, summary: $summary,
+                            domain_id: $dom_id, domain_name: $kind,
+                            required_evidence_json: $req,
+                            route_groups_json: '[]',
+                            assessor: ''
+                        })
+                        """,
+                        {
+                            "id": n["id"],
+                            "name": n.get("label") or n["id"],
+                            "summary": summary,
+                            "dom_id": dom_id,
+                            "kind": kind,
+                            "req": json.dumps([f"Verify concrete evidence for transposed node {n['id']} ({kind})."]),
+                        },
+                    )
+                for idx, e in enumerate(state["edges"], 1):
+                    if not e.get("enabled", True):
+                        continue
+                    conn.execute(
+                        """
+                        MATCH (a:Mechanism {id: $src}), (b:Mechanism {id: $dst})
+                        CREATE (a)-[:EVOLVES_TO {
+                            prob: 0.8,
+                            condition_id: $cid,
+                            trigger: $trig,
+                            evidence_note: $note,
+                            contract_json: ''
+                        }]->(b)
+                        """,
+                        {
+                            "src": e["from"],
+                            "dst": e["to"],
+                            "cid": f"dual_{e['from']}_{e['type']}_{e['to']}_{idx}",
+                            "trig": f"[{e['type']}] {e.get('quote') or (e['from'] + ' -> ' + e['to'])}",
+                            "note": f"Verify transposed {e['type']} transition {e['from']} -> {e['to']}.",
+                        },
+                    )
+            out_bytes = Path(dest).read_bytes()
+        return out_bytes, {
+            "imported_role": "transposed_flow_to_rules",
+            "filename": filename,
+            "mechanism_count": len(state["nodes"]),
+            "edge_count": sum(1 for e in state["edges"] if e.get("enabled", True)),
+            "pack_id": pack_id,
+        }
+
     def import_rl_bytes(self, raw_bytes: bytes, filename: str = "imported.rl", *, force_axis: str | None = None) -> dict[str, Any]:
         """Inspect and load a binary Neo4j Relate `.rl` file (with GraphManifest, L1 generic fallback & Axis-X transpose)."""
         if not raw_bytes or len(raw_bytes) < 16:
