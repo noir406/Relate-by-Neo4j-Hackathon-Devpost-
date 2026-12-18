@@ -29,6 +29,7 @@ from typing import Any
 import relate
 
 from structmem.entity_graph import extract_entity_relations
+from structmem.reachability import acyclic_upper_bound, path_bounds as bound_path
 from structmem.evolution import (
     CONFIRMED,
     PENDING,
@@ -468,6 +469,20 @@ class StateFlowWorkbench:
 
     def snapshot(self) -> dict[str, Any]:
         return json.loads(json.dumps(self._state))
+
+    def path_bounds(
+        self, *, start: str, target: str, steps: list[str],
+        uncertain_edge_ids: list[str] | tuple[str, ...] = (),
+        stream_id: str = "", complete: bool = False,
+    ) -> dict[str, Any]:
+        """Check the current normalized flow without projecting or changing it."""
+        state = self._state
+        nodes = {n["id"] for n in state["nodes"]}
+        if not all(isinstance(v, str) and v in nodes for v in (start, target)):
+            raise ValueError("Select existing start and target node IDs.")
+        return bound_path(state["edges"], start=start, target=target, steps=steps,
+                          uncertain_edge_ids=uncertain_edge_ids,
+                          stream_id=stream_id, complete=complete)
 
     def load_preset(self, preset_id: str) -> dict[str, Any]:
         if preset_id not in PRESETS:
@@ -968,6 +983,7 @@ class StateFlowWorkbench:
         hops = max(2, min(int(max_hops), 6))
         with closing(relate.connect(":memory:")) as conn:
             # Materialize in-memory Relate graph for pure native Cypher evaluation
+            active_arcs = []
             for node in self._state["nodes"]:
                 label = "Entity" if node["kind"] == "Entity" else ("PaymentStream" if node["kind"] == "Stream" else "StateNode")
                 conn.execute(
@@ -977,6 +993,7 @@ class StateFlowWorkbench:
             for edge in self._state["edges"]:
                 if not edge["enabled"]:
                     continue
+                active_arcs.append((edge["from"], edge["to"]))
                 conn.execute(
                     f"""
                     MATCH (a:FlowNode {{id: $src}}), (b:FlowNode {{id: $dst}})
@@ -1000,7 +1017,9 @@ class StateFlowWorkbench:
                 if e["enabled"] and e["type"] not in FLOW_EDGE_TYPES and _CUSTOM_REL_RE.match(e["type"])
             })
             cycle_rel_expr = "|".join([*sorted(CYCLE_EDGE_TYPES | {"TRANSITIONS_TO"}), *active_custom])
-            cycle_rows = conn.execute(
+            # Even across streams and custom types, a DAG cannot contain a
+            # matching cycle. Any possible cycle still goes through Cypher.
+            cycle_rows = [] if acyclic_upper_bound(active_arcs) else conn.execute(
                 f"""
                 MATCH p = (a:FlowNode)-[:{cycle_rel_expr}*2..{hops}]->(a)
                 RETURN [n IN nodes(p) | n.id] AS nodes,
@@ -2493,15 +2512,17 @@ class StateFlowWorkbench:
                             if rtype not in FLOW_EDGE_TYPES:
                                 unrecognized_edge_types.add(rtype)
                             props = dict(row["props"] or {})
+                            stream = props.get("stream_id")
+                            enabled = props.get("enabled", True)
                             edges.append({
                                 "id": f"ext{idx}",
                                 "from": src,
                                 "to": dst,
                                 "type": rtype,
-                                "stream_id": "",
+                                "stream_id": "" if stream is None else str(stream).strip(),
                                 "doc_id": filename,
                                 "quote": str(props.get("quote") or f"{src} -[{rtype}]-> {dst}"),
-                                "enabled": True,
+                                "enabled": enabled != 0 and str(enabled).strip().lower() not in ("0", "false"),
                             })
                         self.load_state({
                             "name": manifest_info.get("name") or f"External .rl · {Path(filename).stem}",

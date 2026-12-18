@@ -21,6 +21,7 @@ from structmem.api import StructMemService
 from structmem.entity_graph import analyze_entity_topology, ingest_contract_entities
 from structmem.llm_client import OpenAICompatClient, load_dotenv
 from structmem.orthogonal import StateFlowWorkbench
+from structmem.reachability import MAX_STEPS
 from structmem.prepayment import review_prepayment
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -113,6 +114,29 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["multistream", "cross-loop", "subcontract-fsm", "blank"],
                 },
+            },
+        },
+    },
+    {
+        "name": "workbench_path_bounds",
+        "description": (
+            "Read-only check for a directed walk with the given relation sequence in one stream. "
+            "List optional enabled edges by ID. All other enabled edges are treated as certain. "
+            "Only set complete when all possible relevant edges are covered. "
+            "Returns REACHABLE with witness, UNREACHABLE in a complete scope, or UNKNOWN for review."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["start", "target", "steps"],
+            "additionalProperties": False,
+            "properties": {
+                "start": {"type": "string"},
+                "target": {"type": "string"},
+                "steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
+                          "items": {"type": "string"}},
+                "uncertain_edge_ids": {"type": "array", "items": {"type": "string"}},
+                "stream_id": {"type": "string", "default": ""},
+                "complete": {"type": "boolean", "default": False},
             },
         },
     },
@@ -214,6 +238,8 @@ class StructMemMCPServer:
             if args.get("preset"):
                 self.workbench.load_preset(str(args["preset"]))
             return self.workbench.project_onto_rules(self.service.store)
+        if name == "workbench_path_bounds":
+            return self.workbench.path_bounds(**args)
         if name == "workbench_apply_evidence":
             action = str(args.get("action") or "add_evidence")
             if action == "clear_evidence":

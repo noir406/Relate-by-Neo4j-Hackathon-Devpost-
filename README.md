@@ -91,6 +91,44 @@ python eval_flat_baseline.py            # Flat keyword baseline vs full Relate r
 python eval_dlc_analogy.py --offline-only --vector-tfidf   # 20-case English stress eval on analogy-smokescreen DLC
 ```
 
+### Check a path without a full projection
+
+In **State .rl Workbench**, load the multi-stream example and expand **Check path bounds**.
+Choose `B` to `D2` and enter `PAYS, PAYS`. The same read-only query is available as
+`StateFlowWorkbench.path_bounds(**query)`, HTTP `POST /workbench/path_bounds`, and MCP
+`workbench_path_bounds`. For example, send this JSON to the running demo.
+
+```json
+{
+  "start": "B", "target": "D2", "steps": ["PAYS", "PAYS"],
+  "uncertain_edge_ids": ["e2", "e5"], "complete": false
+}
+```
+
+| Change to the example | Result | What to check |
+| --- | --- | --- |
+| Use the JSON above | `UNKNOWN` | Only `e5` needs review. The payment on `e2` belongs to C1. |
+| Clear the uncertain list | `REACHABLE` | The witness uses `e4` and `e5`, both on C2. |
+| Select stream C1 | `UNKNOWN` | No C1 path is recorded. Missing evidence could change the answer. |
+| Keep C1 and confirm complete coverage | `UNREACHABLE` | Even the graph of all possible enabled edges has no C1 path to D2. |
+
+The query follows 1–32 exact, ordered relationship types. It permits revisiting nodes
+and edges. A blank stream accepts any single stream. Shared edges preserve the current
+stream binding. Disabled edges are excluded. All enabled edges outside the uncertain
+list must be certain in every interpretation. A witness on these edges proves existence.
+Otherwise the search keeps only uncertain edges on complete candidate walks, including
+parallel alternatives. Mutually exclusive edges can form a possible walk, so that result
+stays `UNKNOWN`. A search budget error is also inconclusive.
+
+Leave `complete` off unless every possible relevant edge is represented. These checks
+apply to the normalized graph. They cannot certify extraction completeness, infer which
+claims are true, or prove a contract obligation. A caller can inspect the residual IDs
+in the flow and supply more evidence. The query makes no model calls.
+
+Normal projections also check the directed graph of enabled edges for acyclicity.
+An acyclic graph skips the variable-length cycle query. Otherwise Relate still checks
+the original hop limits and relationship types across streams.
+
 ### English judge walkthrough
 
 After dependency installation, start a fresh offline demo with `python server.py --port 8765 --db :memory: --demo-packs`. Open http://127.0.0.1:8765 and select **Contract and memory tools** from the mechanism graph.

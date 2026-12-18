@@ -229,6 +229,24 @@ HTML_UI = r"""<!doctype html>
         <div id="wbCycleAlert" class="wb-alert" hidden></div>
         <h3>Edges &amp; Counterfactual Switches</h3>
         <div id="wbEdgeList" class="wb-list"></div>
+        <details id="wbBounds">
+          <summary>Check path bounds</summary>
+          <p class="wb-hint">This read-only check uses the normalized workbench graph. It cannot override the original contract.</p>
+          <form id="wbBoundsForm">
+            <div class="wb-row">
+              <label>Start<select id="wbBoundsStart" required></select></label>
+              <label>Target<select id="wbBoundsTarget" required></select></label>
+              <label>Stream<select id="wbBoundsStream"></select></label>
+            </div>
+            <p class="wb-hint">Each path stays in one stream. Edges without a stream are shared. Enabled edges count as certain unless selected below.</p>
+            <label>Relations in order (comma-separated)<input id="wbBoundsSteps" list="wbBoundsTypes" placeholder="PAYS, PAYS" required></label>
+            <datalist id="wbBoundsTypes"></datalist>
+            <label>Uncertain edges (optional, select one or more)<select id="wbBoundsEdges" multiple size="4"></select></label>
+            <label><input type="checkbox" id="wbBoundsComplete"> This graph includes every possible edge relevant to this query.</label>
+            <div class="wb-actions"><button id="wbBoundsCheck" type="submit">Check path</button></div>
+            <div id="wbBoundsResult" role="status"></div>
+          </form>
+        </details>
         <div class="wb-forms">
           <form id="wbNodeForm" novalidate>
             <h3>Add / Update Node</h3>
@@ -542,6 +560,10 @@ HTML_UI = r"""<!doctype html>
 #structmem-review-desk .wb-item.is-off { opacity:.52; border-style:dashed; }
 #structmem-review-desk .wb-item small { color:var(--muted); display:block; width:100%; font-size:11px; }
 #structmem-review-desk .wb-forms { display:grid; gap:10px; border-top:1px solid var(--line); padding-top:8px; }
+#structmem-review-desk #wbBounds { min-width:0; font-size:13px; }
+#structmem-review-desk #wbBounds summary { font-weight:650; }
+#structmem-review-desk #wbBoundsComplete { width:auto; vertical-align:middle; }
+#structmem-review-desk #wbBoundsResult { margin-top:6px; white-space:pre-line; overflow-wrap:anywhere; }
 #structmem-review-desk .wb-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:6px; }
 #structmem-review-desk .wb-table-wrap { overflow:auto; border:1px solid var(--line); border-radius:8px; }
 #structmem-review-desk .wb-table { width:100%; border-collapse:collapse; font-size:12px; }
@@ -2071,6 +2093,43 @@ HTML_UI = r"""<!doctype html>
     }
   }
 
+  let boundsRevision = 0;
+  function clearBounds(event) {
+    ++boundsRevision;
+    byId('wbBoundsResult').textContent = '';
+    if (event?.target !== byId('wbBoundsComplete')) byId('wbBoundsComplete').checked = false;
+  }
+
+  function filterBoundsEdges() {
+    const stream = value('wbBoundsStream');
+    for (const o of byId('wbBoundsEdges').options) {
+      o.hidden = o.disabled = Boolean(stream && o.dataset.stream && o.dataset.stream !== stream);
+    }
+  }
+
+  function renderBounds(nodeOpts, edges) {
+    clearBounds();
+    const active = edges.filter(e => e.enabled);
+    for (const id of ['wbBoundsStart', 'wbBoundsTarget']) {
+      byId(id).replaceChildren(...nodeOpts.map(o => o.cloneNode(true)));
+    }
+    if (active.length) {
+      byId('wbBoundsStart').value = active[0].from;
+      byId('wbBoundsTarget').value = active[0].to;
+    }
+    byId('wbBoundsSteps').value = active[0]?.type || '';
+    const types = new Set(edges.map(e => e.type));
+    byId('wbBoundsTypes').replaceChildren(...Array.from(types, t => new Option(t, t)));
+    const streams = new Set(active.map(e => e.stream_id).filter(Boolean));
+    byId('wbBoundsStream').replaceChildren(new Option('Any single stream', ''), ...Array.from(streams, s => new Option(s, s)));
+    byId('wbBoundsEdges').replaceChildren(...active.map(e => {
+      const o = new Option([e.id, e.from + ' → ' + e.to, e.type, e.stream_id].filter(Boolean).join(' · '), e.id);
+      o.dataset.stream = e.stream_id || '';
+      return o;
+    }));
+    byId('wbBoundsCheck').disabled = !nodeOpts.length;
+  }
+
   function renderWorkbench(proj) {
     wbProjection = proj;
     byId('wbRulesLabel').textContent = 'Axis Y: ' + proj.rules_pack.id + ' @ ' + proj.rules_pack.version;
@@ -2156,6 +2215,7 @@ HTML_UI = r"""<!doctype html>
     byId('wbEdgeFrom').replaceChildren(...nodeOpts.map(o => o.cloneNode(true)));
     byId('wbEdgeTo').replaceChildren(...nodeOpts.map(o => o.cloneNode(true)));
     if (nodes.length > 1) byId('wbEdgeTo').selectedIndex = 1;
+    renderBounds(nodeOpts, proj.flow.edges || []);
 
     const mechOpts = [...(network?.nodes.values() || [])].map(m => { const o = create('option', m.id + ' · ' + m.name); o.value = m.id; return o; });
     byId('wbNodeAnchor').replaceChildren(...mechOpts);
@@ -2361,6 +2421,31 @@ HTML_UI = r"""<!doctype html>
   });
   root.querySelectorAll('[data-wb-preset]').forEach(btn =>
     btn.addEventListener('click', () => runWbAction('/workbench/preset', {preset:btn.dataset.wbPreset})));
+  byId('wbBoundsStream').addEventListener('change', filterBoundsEdges);
+  byId('wbBoundsForm').addEventListener('input', clearBounds);
+  byId('wbBoundsForm').addEventListener('change', clearBounds);
+  byId('wbBoundsForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const revision = ++boundsRevision;
+    const result = byId('wbBoundsResult');
+    result.textContent = 'Checking…';
+    try {
+      const r = await api.wbPost('/workbench/path_bounds', {
+        start:value('wbBoundsStart'), target:value('wbBoundsTarget'),
+        steps:value('wbBoundsSteps').split(',').map(s => s.trim()),
+        uncertain_edge_ids:[...byId('wbBoundsEdges').selectedOptions].filter(o => !o.disabled).map(o => o.value),
+        stream_id:value('wbBoundsStream'), complete:byId('wbBoundsComplete').checked
+      });
+      if (revision !== boundsRevision) return;
+      result.textContent = [
+        r.status + ' · lower ' + r.lower + ' · upper ' + r.upper, r.reason,
+        r.witness.length && 'Witness edges · ' + r.witness.join(' → '),
+        r.residual_edge_ids.length && 'Review edges · ' + r.residual_edge_ids.join(', ')
+      ].filter(Boolean).join('\n');
+    } catch (err) {
+      if (revision === boundsRevision) result.textContent = err.message;
+    }
+  });
   byId('wbNodeForm').addEventListener('submit', e => {
     e.preventDefault();
     const err = byId('wbNodeError');
@@ -2847,6 +2932,12 @@ def make_handler(
                     input_source=str(body.get("input_source") or "http://verify"),
                 )
                 return self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
+
+            if self.path == "/workbench/path_bounds":
+                try:
+                    return self._json(200, wb.path_bounds(**body))
+                except (ValueError, TypeError) as exc:
+                    return self._json(400, {"error": str(exc)})
 
             if self.path == "/workbench/preset":
                 try:

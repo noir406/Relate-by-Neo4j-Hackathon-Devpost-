@@ -370,6 +370,17 @@ class OrthogonalWorkbenchAndHttpTests(unittest.TestCase):
         self.assertEqual(proj["summary"]["refuted_cells"], 1)
         self.assertEqual(proj["summary"]["open_cells"], 5)
 
+        self.assertIn(b"wbBoundsForm", html)
+        check = {"start": "B", "target": "D2", "steps": ["PAYS", "PAYS"],
+                 "uncertain_edge_ids": ["e2", "e5"]}
+        st, _, raw = call("POST", "/workbench/path_bounds", json.dumps(check).encode())
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["residual_edge_ids"], ["e5"])
+        for invalid in (dict(check, complete="false"), dict(check, target="missing"), {}):
+            st, _, raw = call("POST", "/workbench/path_bounds", json.dumps(invalid).encode())
+            self.assertEqual(st, 400)
+            self.assertIn("error", json.loads(raw))
+
         # 3. Switch to 3-doc cross-loop & toggle counterfactual edge OFF
         st, _, raw = call("POST", "/workbench/preset", json.dumps({"preset": "cross-loop"}).encode())
         self.assertEqual(st, 200)
